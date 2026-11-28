@@ -2571,6 +2571,9 @@ func handleBacktest(args []string) error {
 		fmt.Printf("Strategy: custom rules from %s\n", *configFile)
 	} else {
 		strat = backtest.GetBuiltinStrategy(*strategyName)
+		if strat == nil {
+			return fmt.Errorf("unknown strategy %q (built-in: %s)", *strategyName, strings.Join(backtest.BuiltinStrategies, ", "))
+		}
 		fmt.Printf("Strategy: %s\n", *strategyName)
 	}
 

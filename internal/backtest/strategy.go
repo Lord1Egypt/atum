@@ -279,8 +279,15 @@ func ComputeIndicatorsPublic(candles []adapter.Candle) map[string]float64 {
 
 // GetBuiltinStrategy returns a pre-configured ConfigStrategy for well-known
 // strategy names.
+// BuiltinStrategies lists the names GetBuiltinStrategy accepts.
+var BuiltinStrategies = []string{"rsi", "momentum", "meanrevert", "macd_cross"}
+
+// GetBuiltinStrategy returns a built-in strategy, or nil for an unknown name.
+// It never substitutes another strategy for a misspelled name.
 func GetBuiltinStrategy(name string) StrategyRunner {
 	switch strings.ToLower(name) {
+	case "rsi":
+		return &ConfigStrategy{BuyWhen: "rsi < 30", SellWhen: "rsi > 70"}
 	case "momentum":
 		return &ConfigStrategy{BuyWhen: "rsi < 35 AND close > ema_21", SellWhen: "rsi > 70"}
 	case "meanrevert", "mean_revert":
@@ -288,6 +295,6 @@ func GetBuiltinStrategy(name string) StrategyRunner {
 	case "macd_cross", "macd":
 		return &ConfigStrategy{BuyWhen: "macd > macd_signal AND macd_hist > 0", SellWhen: "macd < macd_signal AND macd_hist < 0"}
 	default:
-		return &ConfigStrategy{BuyWhen: "rsi < 30", SellWhen: "rsi > 70"}
+		return nil
 	}
 }

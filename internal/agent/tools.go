@@ -760,6 +760,10 @@ func (tr *ToolRegistry) execBacktest(ctx context.Context, call ToolCall) ToolRes
 		strat = &backtest.ConfigStrategy{BuyWhen: strategyName, SellWhen: ""}
 	} else {
 		strat = backtest.GetBuiltinStrategy(strategyName)
+		if strat == nil {
+			return ToolResult{ID: call.ID, IsError: true, Content: fmt.Sprintf("unknown strategy %q; built-in: %s",
+				strategyName, strings.Join(backtest.BuiltinStrategies, ", "))}
+		}
 	}
 
 	tradeSize := backtest.DefaultTradeSize(capital, candles)

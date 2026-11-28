@@ -91,10 +91,15 @@ func TestConfigStrategy(t *testing.T) {
 }
 
 func TestGetBuiltinStrategy(t *testing.T) {
-	for _, name := range []string{"momentum", "meanrevert", "macd", "unknown"} {
-		s := GetBuiltinStrategy(name)
-		if s == nil {
+	for _, name := range append([]string{"macd", "mean_revert"}, BuiltinStrategies...) {
+		if GetBuiltinStrategy(name) == nil {
 			t.Errorf("GetBuiltinStrategy(%q) returned nil", name)
+		}
+	}
+	// A misspelled name must not silently run a different strategy.
+	for _, name := range []string{"unknown", "momentun", ""} {
+		if GetBuiltinStrategy(name) != nil {
+			t.Errorf("GetBuiltinStrategy(%q) must be nil", name)
 		}
 	}
 }
