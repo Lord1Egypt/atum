@@ -7,14 +7,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/Lord1Egypt/atum/internal/memory"
+	"github.com/Lord1Egypt/atum/internal/provider"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
@@ -45,19 +48,23 @@ type Usage struct {
 
 // Agent orchestrates the LLM + tool use loop.
 type Agent struct {
-	cfg      *config.Config
-	tools    *ToolRegistry
-	context  *ContextBuilder
-	memory   *memory.Store
+	cfg     *config.Config
+	tools   *ToolRegistry
+	context *ContextBuilder
+	memory  *memory.Store
+	// sessionID is stable for the agent's lifetime and sent to providers
+	// that document a session header.
+	sessionID string
 }
 
 // New creates a new market agent.
 func New(cfg *config.Config, adapters map[string]adapter.TradingAdapter, riskEngine *risk.Engine, mem *memory.Store, bus *engine.EventBus, db *sql.DB) *Agent {
 	return &Agent{
-		cfg:     cfg,
-		tools:   NewToolRegistry(adapters, riskEngine, bus, db),
-		context: NewContextBuilder(cfg, adapters, riskEngine, mem),
-		memory:  mem,
+		sessionID: uuid.NewString(),
+		cfg:       cfg,
+		tools:     NewToolRegistry(adapters, riskEngine, bus, db),
+		context:   NewContextBuilder(cfg, adapters, riskEngine, mem),
+		memory:    mem,
 	}
 }
 
@@ -73,18 +80,18 @@ func (a *Agent) SetAlertService(svc AlertService) {
 
 // Run executes the agent loop: build context → send to LLM → handle tool calls → repeat.
 func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) {
-	provider := a.cfg.Agent.Model.Provider()
-	apiKey := a.cfg.Agent.Model.ResolveAPIKey()
+	providerID := a.cfg.Agent.Model.Provider()
 	model := a.cfg.Agent.Model.ModelName()
 
-	if provider == "" || model == "" {
+	if providerID == "" || model == "" {
 		return nil, fmt.Errorf("no LLM model configured. Run: atum models setup")
 	}
-	if provider == "mock" {
+	if providerID == "mock" {
 		return a.runMock(ctx, model, messages)
 	}
-	if apiKey == "" && provider != "ollama" {
-		return nil, fmt.Errorf("no API key found for %s", provider)
+	prov, err := provider.Resolve(a.cfg.Providers, providerID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Build rich system prompt with real-time data
@@ -94,27 +101,21 @@ func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) 
 	var allToolsUsed []ToolCall
 	var totalUsage Usage
 
-	switch provider {
-	case "anthropic":
-		return a.runAnthropic(ctx, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
-	case "openai", "deepseek", "openrouter", "ollama":
-		baseURL := map[string]string{
-			"openai":     "https://api.openai.com/v1",
-			"deepseek":   "https://api.deepseek.com/v1",
-			"openrouter": "https://openrouter.ai/api/v1",
-			"ollama":     "http://localhost:11434/v1",
-		}[provider]
-		return a.runOpenAI(ctx, baseURL, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
-	case "google":
-		return a.runGoogle(ctx, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	switch prov.Protocol {
+	case provider.Anthropic:
+		return a.runAnthropic(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	case provider.ChatCompletions:
+		return a.runOpenAI(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	case provider.Gemini:
+		return a.runGoogle(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s", provider)
+		return nil, fmt.Errorf("unsupported protocol %q for provider %s", prov.Protocol, prov.ID)
 	}
 }
 
 // ─── Anthropic Agent Loop ────────────────────────────────────────────
 
-func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runAnthropic(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build Anthropic messages
 	var anthMsgs []map[string]any
 	for _, m := range messages {
@@ -144,23 +145,22 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/messages"), bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-api-key", apiKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
+		prov.Apply(req, a.sessionID)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := prov.Client().Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("anthropic request failed: %w", err)
+			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
 		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
+		respBody, err := provider.ReadBody(resp)
+		if err != nil {
+			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
+		}
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("anthropic API error (%d): %s", resp.StatusCode, string(respBody))
+			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var ar struct {
@@ -171,9 +171,9 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 				Name  string          `json:"name,omitempty"`
 				Input json.RawMessage `json:"input,omitempty"`
 			} `json:"content"`
-			Model    string `json:"model"`
+			Model      string `json:"model"`
 			StopReason string `json:"stop_reason"`
-			Usage    struct {
+			Usage      struct {
 				InputTokens  int `json:"input_tokens"`
 				OutputTokens int `json:"output_tokens"`
 			} `json:"usage"`
@@ -256,7 +256,7 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 
 // ─── OpenAI-compatible Agent Loop ────────────────────────────────────
 
-func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runOpenAI(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build OpenAI messages
 	oaiMsgs := []map[string]any{
 		{"role": "system", "content": systemPrompt},
@@ -291,24 +291,22 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/chat/completions"), bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
+		prov.Apply(req, a.sessionID)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := prov.Client().Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("request failed: %w", err)
+			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
 		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
+		respBody, err := provider.ReadBody(resp)
+		if err != nil {
+			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
+		}
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
+			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var or struct {
@@ -389,7 +387,7 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 
 // ─── Google Gemini Agent Loop ────────────────────────────────────────
 
-func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build Gemini contents
 	var contents []map[string]any
 	for _, m := range messages {
@@ -432,29 +430,31 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 		}
 
 		raw, _ := json.Marshal(body)
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
-		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(raw))
+		// The key travels in the x-goog-api-key header, never in the URL,
+		// so it cannot appear in errors or logs.
+		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/models/"+url.PathEscape(model)+":generateContent"), bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
+		prov.Apply(req, a.sessionID)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := prov.Client().Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("google request failed: %w", err)
+			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
 		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
+		respBody, err := provider.ReadBody(resp)
+		if err != nil {
+			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
+		}
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("google API error (%d): %s", resp.StatusCode, string(respBody))
+			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var gr struct {
 			Candidates []struct {
 				Content struct {
 					Parts []struct {
-						Text         string          `json:"text,omitempty"`
+						Text         string `json:"text,omitempty"`
 						FunctionCall *struct {
 							Name string          `json:"name"`
 							Args json.RawMessage `json:"args"`

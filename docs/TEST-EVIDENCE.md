@@ -44,3 +44,13 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g2-docker-offline | online `atum backup` in container, then restore into a fresh server | 0 | restored balance 9899.91122369 USDT and position 0.001539 BTC identical; account not re-created; second backup to the same path refused (exit 1) |
 | — | linux/arm64 image build | NOT RUN | not attempted on this host |
 | — | GitHub/Gitea CI execution of `.github/workflows/ci.yml` | NOT RUN | workflow added; no Gitea runner configured; not pushed to GitHub |
+
+## G4 provider registry (partial): 2026-11-28
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g4-provider-registry | `go test -race -count=1 ./...` | 0 | all packages ok |
+| claude/g4-provider-registry | `go test ./internal/provider/` | 0 | resolution and override, OpenRouter refusal, missing key, key file, unsafe URL/header rejection, endpoint join, redirect not followed (no key leak), 8 MiB cap, per-protocol auth headers |
+| claude/g4-provider-registry | `go test ./internal/agent/ -run 'Custom|OpenRouter|Gemini'` | 0 | configured chat_completions provider: two-step tool-call round trip against a mock server, custom header, stable session header, usage summed; Gemini key only in a header |
+| — | live calls to any external provider | NOT RUN | no credentials or spend authorization |
+| — | Responses API, budgets, streaming | NOT IMPLEMENTED | listed in docs/PROVIDER-COMPATIBILITY.md |

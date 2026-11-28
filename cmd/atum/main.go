@@ -30,6 +30,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/memory"
+	"github.com/Lord1Egypt/atum/internal/provider"
 	"github.com/Lord1Egypt/atum/internal/risk"
 	"github.com/Lord1Egypt/atum/internal/security"
 	"github.com/Lord1Egypt/atum/internal/streaming"
@@ -268,8 +269,6 @@ func serve() error {
 	agentMgr := subagent.NewAgentManager(subBus)
 	ctxBuilder := agent.NewContextBuilder(cfg, adapters, riskEngine, memStore)
 
-	// Resolve the default API key for sub-agent LLM calls
-	defaultAPIKey := cfg.Agent.Model.ResolveAPIKey()
 	defaultModel := cfg.Agent.Model.Primary
 
 	// Load strategies from directory or use built-in defaults
@@ -304,7 +303,7 @@ func serve() error {
 		// Build an LLMCaller (may have empty model, sub-agents handle nil callers gracefully)
 		var caller *subagent.LLMCaller
 		if modelStr != "" {
-			caller = subagent.NewLLMCaller(modelStr, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+			caller = newSubAgentCaller(cfg, modelStr)
 		}
 
 		scanInterval := time.Duration(entry.ScanInterval) * time.Second
@@ -323,10 +322,10 @@ func serve() error {
 
 			var expertCaller, synthesisCaller *subagent.LLMCaller
 			if expertModel != "" {
-				expertCaller = subagent.NewLLMCaller(expertModel, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+				expertCaller = newSubAgentCaller(cfg, expertModel)
 			}
 			if synthesisModel != "" {
-				synthesisCaller = subagent.NewLLMCaller(synthesisModel, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+				synthesisCaller = newSubAgentCaller(cfg, synthesisModel)
 			}
 
 			ma := subagent.NewMarketAnalyst(subagent.MarketAnalystConfig{
@@ -535,6 +534,22 @@ func serve() error {
 
 	fmt.Println("Goodbye!")
 	return nil
+}
+
+// newSubAgentCaller resolves a "provider/model" string through the provider
+// registry. It returns nil (the sub-agent runs without an LLM) when the
+// provider is the scripted mock or cannot be resolved; the reason is printed.
+func newSubAgentCaller(cfg *config.Config, modelStr string) *subagent.LLMCaller {
+	id, model, _ := strings.Cut(modelStr, "/")
+	if id == "mock" {
+		return nil
+	}
+	prov, err := provider.Resolve(cfg.Providers, id)
+	if err != nil {
+		fmt.Printf("Sub-agent model %s unavailable: %v\n", modelStr, err)
+		return nil
+	}
+	return subagent.NewLLMCallerFromProvider(prov, model, cfg.Agent.Model.MaxTokens)
 }
 
 // healthcheck exits non-zero unless the local server reports healthy. It
@@ -882,7 +897,7 @@ func initSetup() error {
 	fmt.Println("  Popular choices:")
 	fmt.Println("    1. anthropic     Anthropic Claude (recommended)")
 	fmt.Println("    2. openai        OpenAI GPT")
-	fmt.Println("    3. openrouter    OpenRouter (multi-model access)")
+	fmt.Println("    3. opencode      OpenCode (OpenAI-compatible; enter the model ID of your plan)")
 	fmt.Println("    4. deepseek      DeepSeek")
 	fmt.Println("    5. google        Google Gemini")
 	fmt.Println("    6. ollama        Ollama (local, free)")
@@ -1758,9 +1773,8 @@ var providers = []providerInfo{
 	{name: "openai", label: "OpenAI (GPT)", envKey: "OPENAI_API_KEY", models: []string{
 		"openai/gpt-4o", "openai/gpt-4o-mini", "openai/o3-mini",
 	}},
-	{name: "openrouter", label: "OpenRouter (multi-model)", envKey: "OPENROUTER_API_KEY", models: []string{
-		"openrouter/anthropic/claude-sonnet-4-6", "openrouter/openai/gpt-4o", "openrouter/meta-llama/llama-4-scout",
-	}},
+	// Model IDs depend on the OpenCode plan; enter one verified in the OpenCode console.
+	{name: "opencode", label: "OpenCode (pay-as-you-go)", envKey: "OPENCODE_API_KEY"},
 	{name: "deepseek", label: "DeepSeek", envKey: "DEEPSEEK_API_KEY", models: []string{
 		"deepseek/deepseek-chat", "deepseek/deepseek-reasoner",
 	}},
@@ -1854,7 +1868,10 @@ func modelsSetup() error {
 	if !selected.isLocal {
 		existingKey := os.Getenv(selected.envKey)
 		if existingKey != "" {
-			masked := existingKey[:8] + "..." + existingKey[len(existingKey)-4:]
+			masked := "****"
+			if len(existingKey) > 12 {
+				masked = existingKey[:4] + "..." + existingKey[len(existingKey)-4:]
+			}
 			fmt.Printf("  Found %s in environment: %s\n", selected.envKey, masked)
 			if !promptYN("  Use this key?", true) {
 				existingKey = ""
@@ -1888,7 +1905,14 @@ func modelsSetup() error {
 	}
 	fmt.Println()
 
-	modelChoice := promptDefault("  Select model (number or full name)", "1")
+	defaultChoice := "1"
+	if len(selected.models) == 0 {
+		defaultChoice = ""
+	}
+	modelChoice := promptDefault("  Select model (number or full name)", defaultChoice)
+	if modelChoice == "" {
+		return fmt.Errorf("a model ID is required for %s", selected.label)
+	}
 	var modelStr string
 
 	for i, m := range selected.models {

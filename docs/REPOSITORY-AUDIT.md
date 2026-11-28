@@ -52,6 +52,7 @@ Severity follows AGENTS.md: P0 is a critical boundary violation or severe data c
 | G0-18 | P1 | HYPOTHESIS | The strategy-library corpus (4,405 files) has only 32 reported usable backtests (RD2-015). I have not rerun it. | `strategy-library/BACKTEST_RESULTS.md` |
 | G0-20 | P2 | VERIFIED (code read) | The TypeScript CLI calls `GET/POST /api/v1/config`, which the Go server never registers, so `config`, `risk` and `agent` commands made through the TS CLI fail with 404. | `cli/src/index.ts:81-218`, `internal/api/server.go` routes |
 | G0-21 | P1 | VERIFIED (code read) | `POST /api/v1/backtest` never sets `TradeSize`, so `OpenPosition` runs with size 0 and the endpoint cannot produce a real trade. | `internal/api/server.go:231-237` |
+| G0-22 | P2 | VERIFIED (code read) | `atum models setup` stores the entered API key in the encrypted vault, but the agent reads keys only from environment variables (`ModelConfig.ResolveAPIKey`), so a key entered in the wizard is never used. The wizard could also panic on keys shorter than 8 characters (fixed in G4). | `cmd/atum/main.go` modelsSetup, `internal/config/config.go` ResolveAPIKey |
 | G0-19 | P2 | VERIFIED (code read) | `go.mod` marks every requirement `// indirect`. | `go.mod` |
 
 ## 4. Remediation order
@@ -80,4 +81,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | G0-17 (RD2-014) | Dockerfile, compose.yaml, .env.example, .dockerignore, CI workflow, offline smoke script, verified backup command, Go serves the dashboard | `claude/g2-docker-offline` (#7) | `scripts/smoke-offline.sh` PASS, docs/TEST-EVIDENCE.md G2 table |
 
-Still open after G2: G0-12 to G0-16, G0-18 and G0-20 belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.
+| G0-12, G0-13 | `internal/provider` registry shared by agent and sub-agents; configurable OpenAI-compatible endpoints; OpenRouter removed from built-ins and the wizard; Gemini key in a header; no redirects; body cap | `claude/g4-provider-registry` (#8) | `internal/provider/provider_test.go`, `internal/agent/provider_test.go` |
+
+Still open after G4 (partial): G0-14 to G0-16, G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

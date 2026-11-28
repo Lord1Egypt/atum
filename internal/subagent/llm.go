@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"strings"
+
+	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
 // LLMCaller makes single-shot LLM API calls (system+user -> text response).
@@ -17,53 +19,86 @@ import (
 type LLMCaller struct {
 	Provider  string
 	Model     string
-	APIKey    string
 	MaxTokens int
-	BaseURL   string
+	// BaseURL is the full request endpoint (Gemini: the API base; the model
+	// path is added per call). Empty when the provider is unknown.
+	BaseURL string
+
+	prov provider.Resolved
+	err  error
 }
 
-// NewLLMCaller creates an LLMCaller from a "provider/model" string.
-// For openrouter models with nested slashes (e.g. "openrouter/meta-llama/llama-3-70b"),
-// everything after the first slash is treated as the model name.
+// NewLLMCaller creates an LLMCaller for a built-in provider from a
+// "provider/model" string and a key. Unknown providers (including OpenRouter,
+// which is not built in) produce a caller whose Call returns an error.
 func NewLLMCaller(modelString, apiKey string, maxTokens int) *LLMCaller {
-	parts := strings.SplitN(modelString, "/", 2)
-	provider := parts[0]
-	model := ""
-	if len(parts) > 1 {
-		model = parts[1]
+	id, model, _ := strings.Cut(modelString, "/")
+	spec, ok := provider.Builtins[id]
+	if !ok {
+		return &LLMCaller{Provider: id, Model: model, MaxTokens: maxTokens,
+			err: fmt.Errorf("%w %q", provider.ErrUnknownProvider, id)}
 	}
+	prov, err := provider.New(spec, apiKey)
+	return newCaller(prov, err, model, maxTokens)
+}
 
-	baseURL := map[string]string{
-		"anthropic":  "https://api.anthropic.com/v1/messages",
-		"openai":     "https://api.openai.com/v1/chat/completions",
-		"deepseek":   "https://api.deepseek.com/v1/chat/completions",
-		"openrouter": "https://openrouter.ai/api/v1/chat/completions",
-		"ollama":     "http://localhost:11434/v1/chat/completions",
-		"google":     "https://generativelanguage.googleapis.com/v1beta",
-	}[provider]
+// NewLLMCallerFromProvider creates an LLMCaller for a resolved provider.
+func NewLLMCallerFromProvider(prov provider.Resolved, model string, maxTokens int) *LLMCaller {
+	return newCaller(prov, nil, model, maxTokens)
+}
 
-	return &LLMCaller{
-		Provider:  provider,
-		Model:     model,
-		APIKey:    apiKey,
-		MaxTokens: maxTokens,
-		BaseURL:   baseURL,
+func newCaller(prov provider.Resolved, err error, model string, maxTokens int) *LLMCaller {
+	c := &LLMCaller{Provider: prov.ID, Model: model, MaxTokens: maxTokens, prov: prov, err: err}
+	if err == nil {
+		switch prov.Protocol {
+		case provider.Anthropic:
+			c.BaseURL = prov.Endpoint("/messages")
+		case provider.ChatCompletions:
+			c.BaseURL = prov.Endpoint("/chat/completions")
+		default:
+			c.BaseURL = strings.TrimRight(prov.BaseURL, "/")
+		}
 	}
+	return c
 }
 
 // Call sends a single-shot request to the configured LLM provider and returns
 // the text response. No tool calling, no message history.
 func (c *LLMCaller) Call(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	switch c.Provider {
-	case "anthropic":
+	if c.err != nil {
+		return "", c.err
+	}
+	switch c.prov.Protocol {
+	case provider.Anthropic:
 		return c.callAnthropic(ctx, systemPrompt, userMessage)
-	case "openai", "deepseek", "openrouter", "ollama":
+	case provider.ChatCompletions:
 		return c.callOpenAI(ctx, systemPrompt, userMessage)
-	case "google":
+	case provider.Gemini:
 		return c.callGoogle(ctx, systemPrompt, userMessage)
 	default:
 		return "", fmt.Errorf("unsupported provider: %s", c.Provider)
 	}
+}
+
+func (c *LLMCaller) post(ctx context.Context, endpoint string, body map[string]any) ([]byte, error) {
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	c.prov.Apply(req, "")
+	resp, err := c.prov.Client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s request failed: %w", c.Provider, err)
+	}
+	respBody, err := provider.ReadBody(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%s response: %w", c.Provider, err)
+	}
+	if resp.StatusCode != 200 {
+		return nil, provider.StatusError(c.Provider, resp, respBody)
+	}
+	return respBody, nil
 }
 
 // ─── Anthropic ───────────────────────────────────────────────────────
@@ -80,28 +115,10 @@ func (c *LLMCaller) buildAnthropicBody(system, user string) map[string]any {
 }
 
 func (c *LLMCaller) callAnthropic(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	body := c.buildAnthropicBody(systemPrompt, userMessage)
-	raw, _ := json.Marshal(body)
-
-	req, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL, bytes.NewReader(raw))
+	respBody, err := c.post(ctx, c.BaseURL, c.buildAnthropicBody(systemPrompt, userMessage))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", c.APIKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("anthropic request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("anthropic API error (%d): %s", resp.StatusCode, string(respBody))
-	}
-
 	var ar struct {
 		Content []struct {
 			Type string `json:"type"`
@@ -121,7 +138,7 @@ func (c *LLMCaller) callAnthropic(ctx context.Context, systemPrompt, userMessage
 	return strings.Join(textParts, "\n"), nil
 }
 
-// ─── OpenAI-compatible (OpenAI, DeepSeek, OpenRouter, Ollama) ────────
+// ─── OpenAI-compatible Chat Completions ──────────────────────────────
 
 func (c *LLMCaller) buildOpenAIBody(system, user string) map[string]any {
 	return map[string]any{
@@ -135,29 +152,10 @@ func (c *LLMCaller) buildOpenAIBody(system, user string) map[string]any {
 }
 
 func (c *LLMCaller) callOpenAI(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	body := c.buildOpenAIBody(systemPrompt, userMessage)
-	raw, _ := json.Marshal(body)
-
-	req, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL, bytes.NewReader(raw))
+	respBody, err := c.post(ctx, c.BaseURL, c.buildOpenAIBody(systemPrompt, userMessage))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" && c.Provider != "ollama" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
-	}
-
 	var or struct {
 		Choices []struct {
 			Message struct {
@@ -195,27 +193,12 @@ func (c *LLMCaller) buildGoogleBody(system, user string) map[string]any {
 }
 
 func (c *LLMCaller) callGoogle(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	body := c.buildGoogleBody(systemPrompt, userMessage)
-	raw, _ := json.Marshal(body)
-
-	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", c.BaseURL, c.Model, c.APIKey)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(raw))
+	// The key is sent in the x-goog-api-key header, never in the URL.
+	endpoint := c.prov.Endpoint("/models/" + url.PathEscape(c.Model) + ":generateContent")
+	respBody, err := c.post(ctx, endpoint, c.buildGoogleBody(systemPrompt, userMessage))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("google request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("google API error (%d): %s", resp.StatusCode, string(respBody))
-	}
-
 	var gr struct {
 		Candidates []struct {
 			Content struct {

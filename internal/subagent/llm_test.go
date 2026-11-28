@@ -2,14 +2,17 @@
 package subagent
 
 import (
+	"context"
+	"errors"
 	"testing"
+
+	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
 func TestBuildAnthropicRequest(t *testing.T) {
 	caller := &LLMCaller{
 		Provider:  "anthropic",
 		Model:     "claude-haiku-4-5-20251001",
-		APIKey:    "test-key",
 		MaxTokens: 2048,
 	}
 	body := caller.buildAnthropicBody("system prompt", "user message")
@@ -35,7 +38,6 @@ func TestBuildOpenAIRequest(t *testing.T) {
 	caller := &LLMCaller{
 		Provider:  "openai",
 		Model:     "gpt-4o-mini",
-		APIKey:    "test-key",
 		MaxTokens: 2048,
 	}
 	body := caller.buildOpenAIBody("system prompt", "user message")
@@ -58,7 +60,6 @@ func TestBuildGoogleRequest(t *testing.T) {
 	caller := &LLMCaller{
 		Provider:  "google",
 		Model:     "gemini-2.0-flash",
-		APIKey:    "test-key",
 		MaxTokens: 2048,
 	}
 	body := caller.buildGoogleBody("system prompt", "user message")
@@ -128,16 +129,18 @@ func TestNewLLMCallerDeepSeek(t *testing.T) {
 	}
 }
 
-func TestNewLLMCallerOpenRouter(t *testing.T) {
+// OpenRouter is not a built-in provider (RD-002 section 6): without explicit
+// configuration the caller refuses to run instead of routing there.
+func TestNewLLMCallerOpenRouterNotBuiltIn(t *testing.T) {
 	caller := NewLLMCaller("openrouter/meta-llama/llama-3-70b", "test-key", 1024)
-	if caller.Provider != "openrouter" {
-		t.Errorf("expected provider 'openrouter', got %q", caller.Provider)
+	if caller.Provider != "openrouter" || caller.Model != "meta-llama/llama-3-70b" {
+		t.Errorf("unexpected parse: %q %q", caller.Provider, caller.Model)
 	}
-	if caller.Model != "meta-llama/llama-3-70b" {
-		t.Errorf("expected model 'meta-llama/llama-3-70b', got %q", caller.Model)
+	if caller.BaseURL != "" {
+		t.Errorf("no endpoint expected, got %q", caller.BaseURL)
 	}
-	if caller.BaseURL != "https://openrouter.ai/api/v1/chat/completions" {
-		t.Errorf("unexpected BaseURL: %q", caller.BaseURL)
+	if _, err := caller.Call(context.Background(), "s", "u"); !errors.Is(err, provider.ErrUnknownProvider) {
+		t.Errorf("expected ErrUnknownProvider, got %v", err)
 	}
 }
 

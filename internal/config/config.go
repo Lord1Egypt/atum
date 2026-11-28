@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
 type Config struct {
@@ -19,6 +21,8 @@ type Config struct {
 	MCP           MCPConfig           `yaml:"mcp"`
 	Notifications NotificationsConfig `yaml:"notifications"`
 	Virtual       VirtualConfig       `yaml:"virtual"`
+	// Providers adds or overrides model providers (see internal/provider).
+	Providers []provider.Spec `yaml:"providers"`
 }
 
 // VirtualConfig describes the persistent ATUM-owned fictional account that
@@ -118,15 +122,15 @@ type AnalysisConfig struct {
 }
 
 type AgentConfig struct {
-	Enabled       bool             `yaml:"enabled"`
-	AutoTrade     bool             `yaml:"auto_trade"`
-	Confirmation  bool             `yaml:"confirmation"`
-	MinConfidence float64          `yaml:"min_confidence"`
-	ScanInterval  int              `yaml:"scan_interval"`
-	Watchlist     []string         `yaml:"watchlist"`
-	SubAgents     []SubAgentEntry  `yaml:"sub_agents"`
-	Model         ModelConfig      `yaml:"model"`
-	Analysis      AnalysisConfig   `yaml:"analysis"`
+	Enabled       bool            `yaml:"enabled"`
+	AutoTrade     bool            `yaml:"auto_trade"`
+	Confirmation  bool            `yaml:"confirmation"`
+	MinConfidence float64         `yaml:"min_confidence"`
+	ScanInterval  int             `yaml:"scan_interval"`
+	Watchlist     []string        `yaml:"watchlist"`
+	SubAgents     []SubAgentEntry `yaml:"sub_agents"`
+	Model         ModelConfig     `yaml:"model"`
+	Analysis      AnalysisConfig  `yaml:"analysis"`
 }
 
 type ModelConfig struct {
@@ -206,7 +210,7 @@ type AlertsConfig struct {
 
 func defaultConfig() *Config {
 	return &Config{
-		Server:   ServerConfig{Host: "127.0.0.1", Port: 9090, AllowedOrigins: DefaultAllowedOrigins},
+		Server: ServerConfig{Host: "127.0.0.1", Port: 9090, AllowedOrigins: DefaultAllowedOrigins},
 		Virtual: VirtualConfig{
 			Enabled: true, Account: "paper", QuoteAsset: "USDT",
 			InitialBalance: "10000", FeeRate: "0.001",
