@@ -3,6 +3,7 @@ package risk
 
 import (
 	"fmt"
+	"math"
 	"sync"
 )
 
@@ -86,6 +87,18 @@ func (e *Engine) Check(proposal TradeProposal, portfolio PortfolioState) CheckRe
 
 	result := CheckResult{Allowed: true}
 
+	if !finitePositive(proposal.Size) || !finitePositive(proposal.Price) {
+		result.Allowed = false
+		result.Reasons = append(result.Reasons, "size and price must be positive finite numbers")
+		return result
+	}
+	if !finite(proposal.StopLoss) || proposal.StopLoss < 0 ||
+		!finite(portfolio.Balance) || !finite(portfolio.TotalExposure) || !finite(portfolio.DailyPnL) {
+		result.Allowed = false
+		result.Reasons = append(result.Reasons, "invalid numeric input")
+		return result
+	}
+
 	if portfolio.Balance <= 0 {
 		result.Allowed = false
 		result.Reasons = append(result.Reasons, "zero or negative balance")
@@ -158,6 +171,10 @@ func (e *Engine) Check(proposal TradeProposal, portfolio PortfolioState) CheckRe
 
 	return result
 }
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+func finitePositive(v float64) bool { return v > 0 && finite(v) }
 
 // CalculatePositionSize returns the recommended position size based on risk limits
 func (e *Engine) CalculatePositionSize(balance, entryPrice, stopLoss float64) float64 {

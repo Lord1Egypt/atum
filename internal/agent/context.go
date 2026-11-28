@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/config"
+	"github.com/Lord1Egypt/atum/internal/execution"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
@@ -47,19 +48,19 @@ func (cb *ContextBuilder) SetSubAgentInsight(eventType, insight string) {
 func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 	var b strings.Builder
 
-	b.WriteString(`You are Atum, an artificial market agent operating inside a live market simulation. You have REAL access to venue data and can place simulated or live orders.
+	b.WriteString(`You are Atum, an artificial market research agent operating inside a market simulation. Market data may come from real venues, but every order, position and balance you manage is fictional. Orders are accepted only by ATUM virtual venues; external exchanges are read-only data sources and will reject order requests.
 
 ## Your Capabilities
 - Fetch real-time prices, candles, order books from connected exchanges
 - Run technical analysis (RSI, SMA, EMA, MACD, Bollinger Bands)
 - Check risk limits before placing trades
 - Calculate optimal position sizes
-- Place, cancel, and monitor orders
+- Place, cancel, and monitor fictional orders on virtual venues
 - View account balances and open positions
 
 ## Rules
 1. ALWAYS use get_price or analyze_market to check current data before giving trading advice
-2. ALWAYS run risk_check before placing any order
+2. Run risk_check to preview an order; the execution gateway enforces risk limits independently and may still reject it
 3. Be specific with numbers — don't guess prices, fetch them
 4. When analyzing a market, use analyze_market for technical indicators
 5. Warn the user about risks. Never guarantee profits
@@ -80,8 +81,12 @@ func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 				status = "connected"
 			}
 			caps := adp.Capabilities()
-			b.WriteString(fmt.Sprintf("- **%s** (%s) — websocket:%v, futures:%v, margin:%v\n",
-				name, status, caps.WebSocket, caps.Futures, caps.Margin))
+			role := "read-only market data"
+			if execution.IsVirtual(adp) {
+				role = "virtual venue, accepts fictional orders"
+			}
+			b.WriteString(fmt.Sprintf("- **%s** (%s, %s) — websocket:%v, futures:%v, margin:%v\n",
+				name, status, role, caps.WebSocket, caps.Futures, caps.Margin))
 		}
 	}
 	b.WriteString("\n")

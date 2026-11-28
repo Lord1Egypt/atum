@@ -14,6 +14,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/backtest"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/execution"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
@@ -59,6 +60,7 @@ type AlertService interface {
 type ToolRegistry struct {
 	adapters   map[string]adapter.TradingAdapter
 	riskEngine *risk.Engine
+	gateway    *execution.Gateway
 	mcpBridge  MCPBridge
 	bus        *engine.EventBus
 	db         *sql.DB
@@ -70,6 +72,7 @@ func NewToolRegistry(adapters map[string]adapter.TradingAdapter, riskEngine *ris
 	return &ToolRegistry{
 		adapters:   adapters,
 		riskEngine: riskEngine,
+		gateway:    execution.NewGateway(riskEngine),
 		bus:        bus,
 		db:         db,
 	}
@@ -178,18 +181,18 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 		},
 		{
 			Name:        "place_order",
-			Description: "Place a real trade order on the exchange. IMPORTANT: Always run risk_check first. Supports market, limit, and stop orders.",
+			Description: "Place a fictional MARKET order on an ATUM virtual venue. Orders are risk-checked and authorized by the execution gateway; external exchanges never receive orders. SELL only reduces an existing long position.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"symbol":   map[string]any{"type": "string", "description": "Trading pair, e.g. BTC/USDT"},
-					"side":     map[string]any{"type": "string", "enum": []string{"BUY", "SELL"}, "description": "Order side"},
-					"type":     map[string]any{"type": "string", "enum": []string{"MARKET", "LIMIT", "STOP"}, "description": "Order type"},
-					"size":     map[string]any{"type": "number", "description": "Order quantity"},
-					"price":    map[string]any{"type": "number", "description": "Price for LIMIT/STOP orders"},
-					"exchange": map[string]any{"type": "string", "default": "binance"},
+					"symbol":    map[string]any{"type": "string", "description": "Trading pair, e.g. BTC/USDT"},
+					"side":      map[string]any{"type": "string", "enum": []string{"BUY", "SELL"}, "description": "Order side"},
+					"type":      map[string]any{"type": "string", "enum": []string{"MARKET"}, "description": "Order type (only MARKET is supported)"},
+					"size":      map[string]any{"type": "number", "description": "Order quantity"},
+					"stop_loss": map[string]any{"type": "number", "description": "Optional stop-loss price used for per-trade risk"},
+					"exchange":  map[string]any{"type": "string", "description": "Virtual venue name"},
 				},
-				"required": []string{"symbol", "side", "type", "size"},
+				"required": []string{"symbol", "side", "size", "exchange"},
 			},
 		},
 		{
@@ -467,15 +470,15 @@ func (tr *ToolRegistry) execAnalyzeMarket(ctx context.Context, call ToolCall) To
 		"price":     round(last, 2),
 		"trend":     trend,
 		"indicators": map[string]any{
-			"rsi":        round(rsiVal, 2),
-			"sma_20":     round(sma20, 2),
-			"sma_50":     round(sma50, 2),
-			"ema_12":     round(ema12, 2),
-			"ema_26":     round(ema26, 2),
-			"macd":       round(macdLine, 2),
-			"bb_upper":   round(bbUpper, 2),
-			"bb_middle":  round(bbMiddle, 2),
-			"bb_lower":   round(bbLower, 2),
+			"rsi":       round(rsiVal, 2),
+			"sma_20":    round(sma20, 2),
+			"sma_50":    round(sma50, 2),
+			"ema_12":    round(ema12, 2),
+			"ema_26":    round(ema26, 2),
+			"macd":      round(macdLine, 2),
+			"bb_upper":  round(bbUpper, 2),
+			"bb_middle": round(bbMiddle, 2),
+			"bb_lower":  round(bbLower, 2),
 		},
 		"signals": signals,
 	}
@@ -581,43 +584,24 @@ func (tr *ToolRegistry) execGetPositions(ctx context.Context, call ToolCall) Too
 
 func (tr *ToolRegistry) execRiskCheck(ctx context.Context, call ToolCall) ToolResult {
 	if tr.riskEngine == nil {
-		return ToolResult{ID: call.ID, Content: `{"allowed":true,"reasons":["risk engine not configured"]}`, IsError: false}
+		return ToolResult{ID: call.ID, Content: `{"allowed":false,"reasons":["risk engine not configured"]}`, IsError: true}
 	}
 
-	symbol := getString(call.Input, "symbol", "")
-	side := getString(call.Input, "side", "buy")
-	size := getFloat(call.Input, "size", 0)
-	price := getFloat(call.Input, "price", 0)
-	stopLoss := getFloat(call.Input, "stop_loss", 0)
-
-	// Get portfolio state
-	portfolio := risk.PortfolioState{Balance: 10000} // default
 	adp, err := tr.getAdapter(call.Input)
-	if err == nil {
-		if balances, err := adp.GetBalances(ctx); err == nil {
-			for _, b := range balances {
-				if b.Asset == "USDT" || b.Asset == "BUSD" || b.Asset == "USDC" {
-					portfolio.Balance += b.Total
-				}
-			}
-			if portfolio.Balance > 10000 {
-				portfolio.Balance -= 10000 // remove default
-			}
-		}
-		if positions, err := adp.GetPositions(ctx); err == nil {
-			portfolio.OpenPositions = len(positions)
-			for _, p := range positions {
-				portfolio.TotalExposure += p.Size * p.CurrentPrice
-			}
-		}
+	if err != nil {
+		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+	}
+	portfolio, err := execution.PortfolioState(ctx, adp)
+	if err != nil {
+		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
 
 	proposal := risk.TradeProposal{
-		Symbol:   symbol,
-		Side:     side,
-		Size:     size,
-		Price:    price,
-		StopLoss: stopLoss,
+		Symbol:   getString(call.Input, "symbol", ""),
+		Side:     strings.ToLower(getString(call.Input, "side", "buy")),
+		Size:     getFloat(call.Input, "size", 0),
+		Price:    getFloat(call.Input, "price", 0),
+		StopLoss: getFloat(call.Input, "stop_loss", 0),
 	}
 
 	result := tr.riskEngine.Check(proposal, portfolio)
@@ -633,21 +617,15 @@ func (tr *ToolRegistry) execCalcPositionSize(ctx context.Context, call ToolCall)
 	entry := getFloat(call.Input, "entry_price", 0)
 	stop := getFloat(call.Input, "stop_loss", 0)
 
-	// Get balance
-	balance := 10000.0
 	adp, err := tr.getAdapter(call.Input)
-	if err == nil {
-		if balances, err := adp.GetBalances(ctx); err == nil {
-			for _, b := range balances {
-				if b.Asset == "USDT" || b.Asset == "BUSD" || b.Asset == "USDC" {
-					balance += b.Total
-				}
-			}
-			if balance > 10000 {
-				balance -= 10000
-			}
-		}
+	if err != nil {
+		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
+	portfolio, err := execution.PortfolioState(ctx, adp)
+	if err != nil {
+		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+	}
+	balance := portfolio.Balance
 
 	size := tr.riskEngine.CalculatePositionSize(balance, entry, stop)
 	result := map[string]any{
@@ -672,17 +650,25 @@ func (tr *ToolRegistry) execPlaceOrder(ctx context.Context, call ToolCall) ToolR
 		Side:   adapter.Side(strings.ToUpper(getString(call.Input, "side", ""))),
 		Type:   adapter.OrderType(strings.ToUpper(getString(call.Input, "type", "MARKET"))),
 		Size:   getFloat(call.Input, "size", 0),
-		Price:  getFloat(call.Input, "price", 0),
 	}
 
-	if order.Symbol == "" || order.Size <= 0 {
-		return ToolResult{ID: call.ID, Content: "symbol and size are required", IsError: true}
-	}
-
-	result, err := adp.PlaceOrder(ctx, order)
+	decision, err := tr.gateway.Place(ctx, adp, order, getFloat(call.Input, "stop_loss", 0))
 	if err != nil {
-		return ToolResult{ID: call.ID, Content: fmt.Sprintf("order failed: %v", err), IsError: true}
+		if tr.bus != nil {
+			tr.bus.Publish(engine.Event{
+				Type: "trade.rejected",
+				Data: map[string]any{
+					"symbol":   order.Symbol,
+					"side":     string(order.Side),
+					"size":     order.Size,
+					"exchange": adp.Name(),
+					"reason":   err.Error(),
+				},
+			})
+		}
+		return ToolResult{ID: call.ID, Content: fmt.Sprintf("order rejected: %v", err), IsError: true}
 	}
+	result := decision.Order
 
 	if tr.bus != nil {
 		tr.bus.Publish(engine.Event{
@@ -696,6 +682,7 @@ func (tr *ToolRegistry) execPlaceOrder(ctx context.Context, call ToolCall) ToolR
 				"status":   string(result.Status),
 				"order_id": result.ID,
 				"exchange": result.Exchange,
+				"virtual":  true,
 			},
 		})
 	}
@@ -710,10 +697,7 @@ func (tr *ToolRegistry) execCancelOrder(ctx context.Context, call ToolCall) Tool
 		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
 	orderID := getString(call.Input, "order_id", "")
-	if orderID == "" {
-		return ToolResult{ID: call.ID, Content: "order_id is required", IsError: true}
-	}
-	if err := adp.CancelOrder(ctx, orderID); err != nil {
+	if err := tr.gateway.Cancel(ctx, adp, orderID); err != nil {
 		return ToolResult{ID: call.ID, Content: fmt.Sprintf("cancel failed: %v", err), IsError: true}
 	}
 	return ToolResult{ID: call.ID, Content: `{"status":"cancelled"}`}

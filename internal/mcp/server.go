@@ -287,6 +287,13 @@ func mustMarshal(v interface{}) string {
 	return string(b)
 }
 
+// errUnsupported reports a tool that is not yet backed by real ATUM state.
+// Returning an explicit error keeps clients from mistaking placeholder data
+// (fabricated balances, fills or prices) for real results.
+func errUnsupported(tool string) error {
+	return fmt.Errorf("unsupported: %s is not connected to ATUM virtual state in this build", tool)
+}
+
 // RegisterAtumTools registers built-in Atum tools.
 func (s *Server) RegisterAtumTools() {
 	s.RegisterTool(Tool{
@@ -297,11 +304,7 @@ func (s *Server) RegisterAtumTools() {
 			"properties": map[string]interface{}{},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		return map[string]interface{}{
-			"balance":        10000,
-			"unrealized_pnl": 0,
-			"status":         "paper_trading",
-		}, nil
+		return nil, errUnsupported("get_portfolio")
 	})
 
 	s.RegisterTool(Tool{
@@ -312,9 +315,7 @@ func (s *Server) RegisterAtumTools() {
 			"properties": map[string]interface{}{},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		return map[string]interface{}{
-			"positions": []interface{}{},
-		}, nil
+		return nil, errUnsupported("get_positions")
 	})
 
 	s.RegisterTool(Tool{
@@ -331,15 +332,7 @@ func (s *Server) RegisterAtumTools() {
 			"required": []string{"symbol"},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		symbol, _ := args["symbol"].(string)
-		if symbol == "" {
-			return nil, fmt.Errorf("symbol is required")
-		}
-		return map[string]interface{}{
-			"symbol": symbol,
-			"price":  0,
-			"source": "paper",
-		}, nil
+		return nil, errUnsupported("get_price")
 	})
 
 	s.RegisterTool(Tool{
@@ -365,20 +358,7 @@ func (s *Server) RegisterAtumTools() {
 			"required": []string{"symbol", "side", "quantity"},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		symbol, _ := args["symbol"].(string)
-		side, _ := args["side"].(string)
-		quantity, _ := args["quantity"].(float64)
-		if symbol == "" || side == "" || quantity == 0 {
-			return nil, fmt.Errorf("symbol, side, and quantity are required")
-		}
-		return map[string]interface{}{
-			"order_id": "paper-001",
-			"symbol":   symbol,
-			"side":     side,
-			"quantity": quantity,
-			"status":   "filled",
-			"mode":     "paper",
-		}, nil
+		return nil, errUnsupported("place_order")
 	})
 
 	s.RegisterTool(Tool{
@@ -394,10 +374,7 @@ func (s *Server) RegisterAtumTools() {
 			},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		return map[string]interface{}{
-			"memories": []interface{}{},
-			"count":    0,
-		}, nil
+		return nil, errUnsupported("get_memory")
 	})
 
 	s.RegisterTool(Tool{
@@ -414,16 +391,7 @@ func (s *Server) RegisterAtumTools() {
 			"required": []string{"symbol"},
 		},
 	}, func(args map[string]interface{}) (interface{}, error) {
-		symbol, _ := args["symbol"].(string)
-		if symbol == "" {
-			return nil, fmt.Errorf("symbol is required")
-		}
-		return map[string]interface{}{
-			"symbol":     symbol,
-			"trend":      "neutral",
-			"confidence": 0.5,
-			"signals":    []interface{}{},
-		}, nil
+		return nil, errUnsupported("analyze_symbol")
 	})
 
 	// Register resources

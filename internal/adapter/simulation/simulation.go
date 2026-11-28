@@ -33,6 +33,10 @@ func New(name string, initialUSDT float64) *SimAdapter {
 
 func (s *SimAdapter) Name() string { return s.name }
 
+// VirtualOnly marks the simulator as an ATUM-owned fictional venue, the only
+// kind the execution gateway routes orders to.
+func (s *SimAdapter) VirtualOnly() {}
+
 func (s *SimAdapter) Capabilities() adapter.AdapterCaps {
 	return adapter.AdapterCaps{
 		Name:       s.name,

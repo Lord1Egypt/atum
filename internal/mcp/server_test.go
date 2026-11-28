@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -386,5 +387,37 @@ func TestHandleMessageResourcesRead(t *testing.T) {
 	contents := result["contents"].([]interface{})
 	if len(contents) != 1 {
 		t.Errorf("expected 1 content entry, got %d", len(contents))
+	}
+}
+
+// Regression for G0-08: built-in tools must not return fabricated fills,
+// balances or prices.
+func TestAtumToolsReportUnsupported(t *testing.T) {
+	s := NewServer("atum", "1.0.0")
+	s.RegisterAtumTools()
+	calls := map[string]string{
+		"place_order":    `{"symbol":"BTC","side":"buy","quantity":1}`,
+		"get_portfolio":  `{}`,
+		"get_positions":  `{}`,
+		"get_price":      `{"symbol":"BTC"}`,
+		"get_memory":     `{}`,
+		"analyze_symbol": `{"symbol":"BTC"}`,
+	}
+	for name, args := range calls {
+		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+		resp, err := s.HandleMessage([]byte(req))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var r JSONRPCResponse
+		if err := json.Unmarshal(resp, &r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if r.Error == nil {
+			t.Fatalf("%s: expected an error, got result %v", name, r.Result)
+		}
+		if !strings.Contains(fmt.Sprint(r.Error.Data, r.Error.Message), "unsupported") {
+			t.Fatalf("%s: expected unsupported, got %+v", name, r.Error)
+		}
 	}
 }
