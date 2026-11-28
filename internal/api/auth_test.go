@@ -18,7 +18,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/engine"
 )
 
-const testToken = "0123456789abcdef0123456789abcdef"
+const testToken = "0123456789abcdef0123456789abcdef" // gitleaks:allow (fixed test value, not a credential)
 
 func newAuthServer(t *testing.T, token string) *Server {
 	t.Helper()
