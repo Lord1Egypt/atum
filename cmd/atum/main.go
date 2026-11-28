@@ -28,6 +28,8 @@ import (
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/execution"
+	"github.com/Lord1Egypt/atum/internal/experiment"
 	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/provider"
@@ -386,6 +388,16 @@ func serve() error {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := api.NewServer(cfg, bus, memStore, auditLog, adapters, riskEngine, db)
 	srv.SetAgentManager(agentMgr)
+
+	expMgr, err := experiment.NewManager(db, srv.Agent(), func(name string) bool {
+		adp, ok := adapters[name]
+		return ok && execution.IsVirtual(adp)
+	}, cfg.Experiments.MaxRunning)
+	if err != nil {
+		return fmt.Errorf("experiments: %w", err)
+	}
+	srv.SetExperimentManager(expMgr)
+	defer expMgr.Shutdown()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -1,0 +1,47 @@
+# Autonomous experiments
+
+An experiment lets an agent work on a fictional account **without a chat message for every step**. You start it once. ATUM then runs bounded agent cycles on a schedule until a limit is reached, you pause or stop it, or it fails. Every cycle goes through the same tools and the same execution gateway as chat, so an experiment has no authority that chat lacks.
+
+## API
+
+All routes require the bearer token.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /api/v1/experiments` | Create (`created` state). The body is a spec; unknown fields are rejected. |
+| `GET /api/v1/experiments` | List all experiments, newest first |
+| `GET /api/v1/experiments/{id}` | State: `status`, `reason`, `cycles`, `consecutive_failures`, timestamps |
+| `GET /api/v1/experiments/{id}/events?after=<seq>&limit=<n>` | Lifecycle and cycle events: trigger, tools used, decision text, model, duration |
+| `POST /api/v1/experiments/{id}/start` or `/resume` | From `created` or `paused` to `running` |
+| `POST /api/v1/experiments/{id}/pause` | `running` to `paused`; an in-flight cycle is cancelled |
+| `POST /api/v1/experiments/{id}/stop` | Any active state to `stopped` (final); an in-flight cycle is cancelled |
+
+Spec:
+
+```json
+{
+  "name": "btc-observe",
+  "objective": "Observe BTC/USDT; act only on evidence, otherwise abstain",
+  "venue": "paper",
+  "symbols": ["BTC/USDT"],
+  "interval_seconds": 60,
+  "max_cycles": 60,
+  "max_minutes": 60
+}
+```
+
+`venue` must be an ATUM virtual venue. Limits: interval of at least 5 s, `max_cycles` up to 10,000, `max_minutes` up to 7 days. Defaults are 60 s, 60 cycles and 60 minutes. `experiments.max_running` (default 2) caps concurrently running experiments.
+
+## Behavior
+
+- **Cycle contract.** Each cycle gives the agent a compact task: the objective, the fictional account, the authorized symbols, the cycle number and its limit, the allowed decisions (observe, investigate, maintain, reduce or close, propose an order, abstain), and an explicit statement that abstaining is correct when there is no evidence. History is not replayed, which keeps token use bounded.
+- **Bounds.** Each cycle times out after 5 minutes. The experiment completes at `max_cycles` or `max_minutes`. After 3 consecutive cycle failures it moves to `failed` instead of retrying forever.
+- **Cancellation.** Pause and stop cancel the in-flight cycle. The execution gateway rejects orders from a cancelled context, so a stopped experiment cannot place a late order. A cancelled cycle is not counted.
+- **Restart safety.** At startup, any experiment still marked `running` (after a crash) becomes `paused` with the reason "server restarted; resume explicitly". On a clean shutdown, running experiments are also paused. Nothing resumes on its own.
+- **Audit.** Operator actions are written to the audit log, and every cycle and lifecycle change is stored in `experiment_events`.
+
+## Current limitations (G5 part 1)
+
+- Cycles are scheduled at a fixed interval. Event-driven triggers (closed candles, price moves, position changes) are not implemented yet.
+- One experiment uses the server's single configured model. Per-experiment model and provider selection, token and cost budgets, and per-experiment accounts are later gates (G4, G5-D).
+- The dashboard does not yet show experiments; use the API.

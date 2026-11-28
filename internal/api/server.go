@@ -19,6 +19,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/backtest"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/experiment"
 	"github.com/Lord1Egypt/atum/internal/mcp"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/risk"
@@ -27,16 +28,20 @@ import (
 )
 
 type Server struct {
-	router   chi.Router
-	cfg      *config.Config
-	bus      *engine.EventBus
-	hub      *Hub
-	memory   *memory.Store
-	audit    *security.AuditLog
-	adapters map[string]adapter.TradingAdapter
-	agentMgr *subagent.AgentManager
-	ag       *agent.Agent
+	router      chi.Router
+	cfg         *config.Config
+	bus         *engine.EventBus
+	hub         *Hub
+	memory      *memory.Store
+	audit       *security.AuditLog
+	adapters    map[string]adapter.TradingAdapter
+	agentMgr    *subagent.AgentManager
+	ag          *agent.Agent
+	experiments *experiment.Manager
 }
+
+// Agent returns the chat agent, which also runs experiment cycles.
+func (s *Server) Agent() *agent.Agent { return s.ag }
 
 // SetAgentManager sets the sub-agent manager for agent status endpoints.
 func (s *Server) SetAgentManager(mgr *subagent.AgentManager) {
@@ -136,6 +141,9 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 		// Sub-agent management
 		r.Get("/agents", s.handleListAgents)
 		r.Get("/agents/events", s.handleAgentEvents)
+
+		// Autonomous experiments
+		s.routeExperiments(r)
 	})
 
 	// WebSocket endpoint

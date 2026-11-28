@@ -22,7 +22,14 @@ type Config struct {
 	Notifications NotificationsConfig `yaml:"notifications"`
 	Virtual       VirtualConfig       `yaml:"virtual"`
 	// Providers adds or overrides model providers (see internal/provider).
-	Providers []provider.Spec `yaml:"providers"`
+	Providers   []provider.Spec   `yaml:"providers"`
+	Experiments ExperimentsConfig `yaml:"experiments"`
+}
+
+// ExperimentsConfig bounds autonomous experiments.
+type ExperimentsConfig struct {
+	// MaxRunning caps concurrently running experiments (default 2).
+	MaxRunning int `yaml:"max_running"`
 }
 
 // VirtualConfig describes the persistent ATUM-owned fictional account that

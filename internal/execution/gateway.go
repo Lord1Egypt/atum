@@ -72,6 +72,10 @@ func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order
 	if venue == nil || !IsVirtual(venue) {
 		return Decision{}, ErrExternalExecution
 	}
+	if err := ctx.Err(); err != nil {
+		// A stopped experiment or cancelled request must not place a late order.
+		return Decision{}, fmt.Errorf("execution denied: %w", err)
+	}
 	if g == nil || g.risk == nil {
 		return Decision{}, ErrNoRiskEngine
 	}

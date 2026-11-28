@@ -62,3 +62,14 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g3-mcp-allowlist | `go test -race -count=1 ./internal/mcp/` | 0 | fixture stdio server (test binary as child process): default deny, allowlist, execution tools blocked even when allowlisted, provider-safe names, untrusted labels, 64 KiB truncation, isError handling, notification skipping, 2 s timeout stops the server, duplicate server refused |
 | claude/g3-mcp-allowlist | `go test -race -count=1 ./...` | 0 | all packages ok |
 | — | Streamable HTTP transport, real MCP servers | NOT RUN / NOT IMPLEMENTED | |
+
+## G5 experiment runtime (part 1): 2026-11-28
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g5-experiment-runtime | `go test -race -count=3 ./internal/experiment/` | 0 | cycles without user messages until max_cycles; pause cancels the in-flight cycle (not counted); resume; stop is final; 3 consecutive failures lead to failed; restart marks running as paused with no auto-resume; validation; capacity limit; shutdown pauses; real mock agent and gateway build a fictional position over 3 cycles |
+| claude/g5-experiment-runtime | first run of the above, before the database fix | 1 | `SQLITE_BUSY` on concurrent writes; fixed by DSN pragmas with busy_timeout (G0-24) |
+| claude/g5-experiment-runtime | `go test ./internal/database/` | 0 | foreign_keys=1, busy_timeout=5000, journal_mode=wal on 4 pooled connections |
+| claude/g5-experiment-runtime | `go test -race -count=2 -run Experiment ./internal/api/` | 0 | REST create (rejects non-virtual venue and unknown fields), start, autonomous cycle event, stop, 409 on restart, 404, 401 without token |
+| claude/g5-experiment-runtime | `go test -race -count=1 ./...` | 0 | all packages ok |
+| claude/g5-experiment-runtime | `scripts/smoke-offline.sh` | 0 | PASS, now including an autonomous experiment in Docker |

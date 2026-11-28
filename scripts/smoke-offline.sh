@@ -54,7 +54,18 @@ wait_healthy
 AFTER=$(positions | python3 -c 'import json,sys; print(sum(p["size"] for p in json.load(sys.stdin)))')
 [ "$BEFORE" = "$AFTER" ] || fail "position changed across restart: $BEFORE -> $AFTER"
 
+# Autonomous experiment: started once, cycles without chat input, then stopped.
+EXP=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"smoke","objective":"observe BTC and abstain unless there is evidence","venue":"paper","symbols":["BTC/USDT"],"interval_seconds":5,"max_cycles":3,"max_minutes":5}' "$BASE/api/v1/experiments" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])') || fail "create experiment"
+curl -s -H "$AUTH" -X POST "$BASE/api/v1/experiments/$EXP/start" | grep -q '"running"' || fail "start experiment"
+for _ in $(seq 1 30); do
+  N=$(curl -s -H "$AUTH" "$BASE/api/v1/experiments/$EXP/events" | python3 -c 'import json,sys; print(sum(1 for e in json.load(sys.stdin) if e["kind"]=="cycle"))')
+  [ "$N" -ge 1 ] && break
+  sleep 1
+done
+[ "${N:-0}" -ge 1 ] || fail "no autonomous cycle"
+curl -s -H "$AUTH" -X POST "$BASE/api/v1/experiments/$EXP/stop" | grep -q '"stopped"' || fail "stop experiment"
+
 dc exec -T atum atum backup /var/lib/atum/backups/smoke.db | grep -q "integrity ok" || fail "backup"
 if dc logs atum 2>&1 | grep -qF "$TOKEN"; then fail "token found in logs"; fi
 
-echo "PASS: offline smoke (health, auth, origin, dashboard, scripted fictional order, restart persistence, backup, no token in logs)"
+echo "PASS: offline smoke (health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, backup, no token in logs)"
