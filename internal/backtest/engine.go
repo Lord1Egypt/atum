@@ -100,7 +100,9 @@ func (e *Engine) Run(ctx context.Context, cfg BacktestConfig, candles []adapter.
 
 		// Decide on the closed bar; the decision fills on the next bar.
 		if i < total-1 {
-			if signal := strat.Evaluate(cfg.Symbol, candles[:i+1]); signal != nil &&
+			// The full slice expression hides later bars, even through
+			// the slice's capacity.
+			if signal := strat.Evaluate(cfg.Symbol, candles[:i+1:i+1]); signal != nil &&
 				(signal.Action == ActionBuy || signal.Action == ActionSell) {
 				pending = signal
 			}

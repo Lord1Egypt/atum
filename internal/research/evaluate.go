@@ -41,6 +41,15 @@ type Config struct {
 	Splits    [3]float64              `json:"splits"` // train, validation, held-out fractions
 	MinBars   int                     `json:"min_bars_per_window"`
 	Costs     backtest.BacktestConfig `json:"-"`
+	// DatasetSource names where the candles came from (recorded only).
+	DatasetSource string `json:"dataset_source,omitempty"`
+	// BarsPerYear overrides 24/7 annualization (set it for FX or equities).
+	BarsPerYear float64 `json:"bars_per_year,omitempty"`
+	// Alpha is the family-wise significance level for selection (default 0.05).
+	Alpha float64 `json:"alpha"`
+	// WalkForwardFolds is the number of walk-forward folds on the data
+	// before the held-out window (default 4; -1 disables).
+	WalkForwardFolds int `json:"walk_forward_folds"`
 }
 
 // Run is one strategy on one window.
@@ -54,8 +63,11 @@ type Run struct {
 	MaxDrawdown float64   `json:"max_drawdown"`
 	Trades      int       `json:"trades"`
 	WinRate     float64   `json:"win_rate"`
-	Sharpe      float64   `json:"sharpe"`
-	Error       string    `json:"error,omitempty"`
+	// Sharpe is per bar (mean over standard deviation of bar returns, not
+	// annualized); see Metrics for annualized figures.
+	Sharpe  float64  `json:"sharpe_per_bar"`
+	Metrics *Metrics `json:"metrics,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // Report is the full, reproducible outcome.
@@ -71,6 +83,18 @@ type Report struct {
 	Selected       string   `json:"selected,omitempty"`
 	SelectedReason string   `json:"selected_reason"`
 	Caveats        []string `json:"caveats"`
+	// Manifest identifies the dataset and annualization basis.
+	Manifest Manifest `json:"manifest"`
+	// Trials is the number of candidate strategies tested on validation
+	// (the family for the multiple-testing correction).
+	Trials int `json:"trials"`
+	// WalkForward holds anchored and rolling out-of-sample records on the
+	// data before the held-out window.
+	WalkForward []WalkForward `json:"walk_forward,omitempty"`
+	// Sensitivity is the selected strategy's held-out return under scaled costs.
+	Sensitivity []Sensitivity `json:"cost_sensitivity,omitempty"`
+	// Causality lists strategies whose signals depended on future bars.
+	Causality []CausalityViolation `json:"causality_violations"`
 }
 
 // Window is a contiguous slice of the dataset.
@@ -100,6 +124,23 @@ func Evaluate(ctx context.Context, cfg Config, candles []adapter.Candle, strateg
 	if !(cfg.Capital > 0) {
 		return nil, fmt.Errorf("research: capital must be positive")
 	}
+	if cfg.Alpha == 0 {
+		cfg.Alpha = DefaultAlpha
+	}
+	if !(cfg.Alpha > 0 && cfg.Alpha < 1) {
+		return nil, fmt.Errorf("research: alpha must be in (0, 1)")
+	}
+	if cfg.WalkForwardFolds == 0 {
+		cfg.WalkForwardFolds = 4
+	}
+	explicitBPY := cfg.BarsPerYear > 0
+	if !explicitBPY {
+		bpy, err := barsPerYear(cfg.Timeframe)
+		if err != nil {
+			return nil, err
+		}
+		cfg.BarsPerYear = bpy
+	}
 	for i := 1; i < len(candles); i++ {
 		if !candles[i].Timestamp.After(candles[i-1].Timestamp) {
 			return nil, fmt.Errorf("research: candles must be strictly increasing in time (index %d)", i)
@@ -128,8 +169,11 @@ func Evaluate(ctx context.Context, cfg Config, candles []adapter.Candle, strateg
 			"Fictional historical simulation; not a prediction of future results.",
 			"Each window starts flat with fresh capital; indicators warm up inside the window.",
 			"Selection uses validation only; held-out results of non-selected strategies are shown for completeness, not for choosing.",
+			"Selection also requires statistical significance after a Holm-Bonferroni correction across all candidates tried; the more strategies are tried, the harder selection becomes.",
+			"Annualized figures use the manifest's bars_per_year and a zero risk-free rate.",
 		},
 	}
+	rep.Manifest = manifestFor(cfg, candles, rep.DatasetSHA256, cfg.BarsPerYear, explicitBPY)
 	for _, p := range parts {
 		rep.Windows = append(rep.Windows, Window{p.name, p.c[0].Timestamp, p.c[len(p.c)-1].Timestamp, len(p.c)})
 	}
@@ -159,17 +203,89 @@ func Evaluate(ctx context.Context, cfg Config, candles []adapter.Candle, strateg
 		}
 	}
 
-	best, bestRet := "", 0.0 // must beat no-trade (0%) on validation
+	// Excess over buy-and-hold in the same window.
+	hold := map[string]float64{}
 	for _, r := range rep.Runs {
-		if r.Window == Validation && r.Error == "" && r.Strategy != NoTrade && r.Strategy != BuyAndHold && r.ReturnPct > bestRet {
+		if r.Strategy == BuyAndHold {
+			hold[r.Window] = r.ReturnPct
+		}
+	}
+	for i := range rep.Runs {
+		if rep.Runs[i].Metrics != nil {
+			rep.Runs[i].Metrics.ExcessVsBuyHoldPct = rep.Runs[i].ReturnPct - hold[rep.Runs[i].Window]
+		}
+	}
+
+	// Multiple testing: every candidate tried on validation is one trial.
+	var valIdx []int
+	var pvals []float64
+	for i, r := range rep.Runs {
+		if r.Window == Validation && !isBaseline(r.Strategy) {
+			valIdx = append(valIdx, i)
+			p := 1.0
+			if r.Error == "" && r.Metrics != nil {
+				p = r.Metrics.PValue
+			}
+			pvals = append(pvals, p)
+		}
+	}
+	rep.Trials = len(valIdx)
+	for k, adj := range holm(pvals) {
+		if m := rep.Runs[valIdx[k]].Metrics; m != nil {
+			m.PValueHolm = adj
+		}
+	}
+
+	best, bestRet := "", 0.0 // must beat no-trade (0%) and be significant on validation
+	positive := 0
+	for _, i := range valIdx {
+		r := rep.Runs[i]
+		if r.Error != "" || r.ReturnPct <= 0 {
+			continue
+		}
+		positive++
+		if r.Metrics != nil && r.Metrics.PValueHolm <= cfg.Alpha && r.ReturnPct > bestRet {
 			best, bestRet = r.Strategy, r.ReturnPct
 		}
 	}
-	if best == "" {
-		rep.SelectedReason = "no candidate strategy had a positive validation return after costs; no-trade is preferred"
-	} else {
+	switch {
+	case best != "":
 		rep.Selected = best
-		rep.SelectedReason = fmt.Sprintf("highest validation return (%.2f%%); judge it by its held-out run", bestRet)
+		rep.SelectedReason = fmt.Sprintf("highest validation return (%.2f%%) among candidates significant at family-wise alpha %.2f across %d trials; judge it by its held-out run",
+			bestRet, cfg.Alpha, rep.Trials)
+	case positive > 0:
+		rep.SelectedReason = fmt.Sprintf("%d candidate(s) had a positive validation return, but none was significant after the Holm-Bonferroni correction across %d trials; no-trade is preferred",
+			positive, rep.Trials)
+	default:
+		rep.SelectedReason = "no candidate strategy had a positive validation return after costs; no-trade is preferred"
+	}
+
+	if best != "" {
+		rep.Sensitivity = costSensitivity(ctx, cfg, parts[2].c, strategies[best])
+	}
+
+	candNames := make([]string, 0, len(strategies))
+	for n := range strategies {
+		candNames = append(candNames, n)
+	}
+	sort.Strings(candNames)
+	if cfg.WalkForwardFolds > 0 && len(candNames) > 0 {
+		pre := candles[:cut2] // the held-out window is never used here
+		for _, mode := range []string{"anchored", "rolling"} {
+			wf, err := walkForward(ctx, cfg, pre, strategies, candNames, mode, cfg.WalkForwardFolds)
+			if err != nil {
+				rep.Caveats = append(rep.Caveats, "walk-forward ("+mode+") not run: "+err.Error())
+				continue
+			}
+			wf.HeldOutUntouchedTo = fmt.Sprintf("%s to %s", parts[2].c[0].Timestamp.Format(time.RFC3339), parts[2].c[len(parts[2].c)-1].Timestamp.Format(time.RFC3339))
+			rep.WalkForward = append(rep.WalkForward, wf)
+		}
+	}
+
+	step := len(candles) / 50
+	rep.Causality = CheckCausality(strategies, candles, step)
+	if rep.Causality == nil {
+		rep.Causality = []CausalityViolation{}
 	}
 	return rep, nil
 }
@@ -197,6 +313,10 @@ func runStrategy(ctx context.Context, cfg Config, c []adapter.Candle, s backtest
 	run.Trades = res.TotalTrades
 	run.WinRate = res.WinRate
 	run.Sharpe = res.SharpeRatio
+	if cfg.BarsPerYear > 0 {
+		m := metricsFor(res.EquityCurve, res.TotalReturn, cfg.BarsPerYear)
+		run.Metrics = &m
+	}
 	return run
 }
 

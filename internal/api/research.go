@@ -69,7 +69,7 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep, err := research.Evaluate(r.Context(), research.Config{Symbol: req.Symbol, Timeframe: req.Timeframe, Capital: req.Capital,
-		Splits: req.Splits, Costs: research.DefaultCosts()}, candles, strats)
+		Splits: req.Splits, Costs: research.DefaultCosts(), DatasetSource: "exchange:" + req.Exchange}, candles, strats)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
