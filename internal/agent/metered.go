@@ -10,22 +10,32 @@ import (
 	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
-// providerCall sends one provider request. When the context carries a
-// budget meter, it first reserves a conservative upper bound for this exact
-// request (body bytes for input, the configured max output tokens for
-// output) and refuses to send if that does not fit. On transport, read or
-// status errors the reservation is charged in full. On success it returns
-// the body and a function the caller must call once with the parsed usage.
+// SetGlobalMeter sets the process-wide budget charged for every request
+// this agent sends (dashboard chat and experiments alike).
+func (a *Agent) SetGlobalMeter(m *budget.DailyMeter) { a.global = m }
+
+// providerCall sends one provider request. It first reserves a conservative
+// upper bound for this exact request (body bytes for input, the configured
+// max output tokens for output) in every applicable budget: the context's
+// meter (an experiment) and the global daily meter priced for this
+// provider. It refuses to send if any budget would be exceeded, and also
+// when no budget applies at all (there is no unmetered path). On transport,
+// read or status errors the reservation is charged in full. On success it
+// returns the body and a function the caller must call once with the
+// parsed usage.
 func (a *Agent) providerCall(ctx context.Context, prov provider.Resolved, endpoint string, raw []byte) ([]byte, func(budget.Usage) error, error) {
-	var ticket budget.Ticket
-	if meter := budget.FromContext(ctx); meter != nil {
-		bound, err := budget.UpperBound(len(raw), a.cfg.Agent.Model.MaxTokens)
-		if err != nil {
-			return nil, nil, err
-		}
-		if ticket, err = meter.Reserve(ctx, bound); err != nil {
-			return nil, nil, err
-		}
+	var global budget.Meter
+	if a.global != nil {
+		in, out, known := prov.Prices()
+		global = a.global.Priced(budget.Prices{Input: in, Output: out}, known)
+	}
+	bound, err := budget.UpperBound(len(raw), a.cfg.Agent.Model.MaxTokens)
+	if err != nil {
+		return nil, nil, err
+	}
+	ticket, err := budget.All(budget.FromContext(ctx), global).Reserve(ctx, bound)
+	if err != nil {
+		return nil, nil, err
 	}
 	settle := func(o budget.Outcome, u budget.Usage) error {
 		if ticket == nil {

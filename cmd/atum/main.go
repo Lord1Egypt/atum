@@ -284,14 +284,28 @@ func serve() error {
 
 	defaultModel := cfg.Agent.Model.Primary
 
-	// Every sub-agent LLM request is charged to one durable daily budget;
-	// without it sub-agents run without inference.
-	var subMeter budget.Meter
+	// Every model request (dashboard chat, experiments, sub-agents) is
+	// charged to the global daily budget; serve refuses to start without it.
+	globalTokens := cfg.Agent.GlobalMaxTokensPerDay
+	if globalTokens == 0 {
+		globalTokens = defaultGlobalTokensPerDay
+	}
+	if globalTokens < 0 {
+		return fmt.Errorf("agent.global_max_tokens_per_day must be positive (or 0 for the default of %d)", defaultGlobalTokensPerDay)
+	}
+	globalMeter, err := budget.NewDailyMeter(db, "global", int64(globalTokens), cfg.Agent.GlobalMaxCostUSDPerDay)
+	if err != nil {
+		return fmt.Errorf("global model budget: %w", err)
+	}
+
+	// Sub-agent requests are also charged to their own daily budget; without
+	// it sub-agents run without inference.
+	var subMeter *budget.DailyMeter
 	if n := cfg.Agent.SubAgentMaxTokensPerDay; n >= 0 {
 		if n == 0 {
 			n = defaultSubAgentTokensPerDay
 		}
-		m, err := budget.NewDailyMeter(db, "sub-agents", int64(n))
+		m, err := budget.NewDailyMeter(db, "sub-agents", int64(n), 0)
 		if err != nil {
 			fmt.Printf("Sub-agent budget unavailable, sub-agent inference disabled: %v\n", err)
 		} else {
@@ -331,7 +345,7 @@ func serve() error {
 		// Build an LLMCaller (may have empty model, sub-agents handle nil callers gracefully)
 		var caller *subagent.LLMCaller
 		if modelStr != "" {
-			caller = newSubAgentCaller(cfg, modelStr, subMeter)
+			caller = newSubAgentCaller(cfg, modelStr, subMeter, globalMeter)
 		}
 
 		scanInterval := time.Duration(entry.ScanInterval) * time.Second
@@ -350,10 +364,10 @@ func serve() error {
 
 			var expertCaller, synthesisCaller *subagent.LLMCaller
 			if expertModel != "" {
-				expertCaller = newSubAgentCaller(cfg, expertModel, subMeter)
+				expertCaller = newSubAgentCaller(cfg, expertModel, subMeter, globalMeter)
 			}
 			if synthesisModel != "" {
-				synthesisCaller = newSubAgentCaller(cfg, synthesisModel, subMeter)
+				synthesisCaller = newSubAgentCaller(cfg, synthesisModel, subMeter, globalMeter)
 			}
 
 			ma := subagent.NewMarketAnalyst(subagent.MarketAnalystConfig{
@@ -413,6 +427,7 @@ func serve() error {
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := api.NewServer(cfg, bus, memStore, auditLog, adapters, riskEngine, db)
+	srv.Agent().SetGlobalMeter(globalMeter)
 	srv.SetAgentManager(agentMgr)
 	if ledgerStore != nil {
 		srv.SetLedger(ledgerStore)
@@ -602,9 +617,9 @@ func serve() error {
 // newSubAgentCaller resolves a "provider/model" string through the provider
 // registry. It returns nil (the sub-agent runs without an LLM) when the
 // provider is the scripted mock or cannot be resolved; the reason is printed.
-func newSubAgentCaller(cfg *config.Config, modelStr string, meter budget.Meter) *subagent.LLMCaller {
+func newSubAgentCaller(cfg *config.Config, modelStr string, sub, global *budget.DailyMeter) *subagent.LLMCaller {
 	id, model, _ := strings.Cut(modelStr, "/")
-	if id == "mock" || meter == nil {
+	if id == "mock" || sub == nil || global == nil {
 		return nil
 	}
 	prov, err := provider.Resolve(cfg.Providers, id)
@@ -613,9 +628,14 @@ func newSubAgentCaller(cfg *config.Config, modelStr string, meter budget.Meter) 
 		return nil
 	}
 	c := subagent.NewLLMCallerFromProvider(prov, model, cfg.Agent.Model.MaxTokens)
-	c.Meter = meter
+	in, out, known := prov.Prices()
+	c.Meter = budget.All(sub, global.Priced(budget.Prices{Input: in, Output: out}, known))
 	return c
 }
+
+// defaultGlobalTokensPerDay bounds all model inference per UTC day when the
+// config leaves agent.global_max_tokens_per_day at 0.
+const defaultGlobalTokensPerDay = 1_000_000
 
 // defaultSubAgentTokensPerDay bounds sub-agent inference when the config
 // leaves sub_agent_max_tokens_per_day at 0.

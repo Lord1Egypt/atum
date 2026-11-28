@@ -51,7 +51,7 @@ func TestGeminiOrdersAcrossRunsAreDistinct(t *testing.T) {
 	sim := ledger.NewVenue(store, acct, quotes)
 	ag := New(cfg, map[string]adapter.TradingAdapter{"paper": sim}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
 	for i := 0; i < 2; i++ {
-		if _, err := ag.Run(context.Background(), []Message{{Role: "user", Content: "buy"}}); err != nil {
+		if _, err := ag.Run(metered(), []Message{{Role: "user", Content: "buy"}}); err != nil {
 			t.Fatal(err)
 		}
 	}

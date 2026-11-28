@@ -113,7 +113,7 @@ func TestMockProviderUsesGateway(t *testing.T) {
 	live := &liveExchange{}
 	a := New(cfg, map[string]adapter.TradingAdapter{"paper": sim, "binance": live}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
 
-	resp, err := a.Run(context.Background(), []Message{{Role: "user", Content: "go"}})
+	resp, err := a.Run(metered(), []Message{{Role: "user", Content: "go"}})
 	if err != nil {
 		t.Fatal(err)
 	}

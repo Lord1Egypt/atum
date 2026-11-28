@@ -31,7 +31,7 @@ func meteredCaller(t *testing.T, body string, max int64) (*LLMCaller, *budget.Da
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	m, err := budget.NewDailyMeter(db, "sub-agents", max)
+	m, err := budget.NewDailyMeter(db, "sub-agents", max, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

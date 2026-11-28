@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -58,7 +57,7 @@ func TestCustomChatCompletionsProviderToolRoundTrip(t *testing.T) {
 	sim := simulation.New("paper", 10000)
 	a := New(cfg, map[string]adapter.TradingAdapter{"paper": sim}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
 
-	resp, err := a.Run(context.Background(), []Message{{Role: "user", Content: "balance?"}})
+	resp, err := a.Run(metered(), []Message{{Role: "user", Content: "balance?"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +77,7 @@ func TestAgentRejectsImplicitOpenRouter(t *testing.T) {
 	cfg, _ := config.Load("")
 	cfg.Agent.Model.Primary = "openrouter/some/model"
 	a := New(cfg, nil, nil, nil, nil, nil)
-	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "x"}}); err == nil || !strings.Contains(err.Error(), "not built in") {
+	if _, err := a.Run(metered(), []Message{{Role: "user", Content: "x"}}); err == nil || !strings.Contains(err.Error(), "not built in") {
 		t.Fatalf("expected explicit refusal, got %v", err)
 	}
 }
@@ -95,7 +94,7 @@ func TestGeminiKeyNotInURL(t *testing.T) {
 	cfg.Providers = []provider.Spec{{ID: "google", Protocol: provider.Gemini, BaseURL: srv.URL + "/v1beta", APIKeyEnv: "G_KEY"}}
 	cfg.Agent.Model.Primary = "google/gemini-x"
 	a := New(cfg, nil, nil, nil, nil, nil)
-	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "x"}}); err != nil {
+	if _, err := a.Run(metered(), []Message{{Role: "user", Content: "x"}}); err != nil {
 		t.Fatal(err)
 	}
 	if rawQuery != "" || header != "g-secret" {
@@ -137,7 +136,7 @@ func TestResponsesProtocolToolRoundTrip(t *testing.T) {
 	cfg.Agent.Model.Primary = "oai/m-1"
 	sim := simulation.New("paper", 10000)
 	a := New(cfg, map[string]adapter.TradingAdapter{"paper": sim}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
-	resp, err := a.Run(context.Background(), []Message{{Role: "user", Content: "balance?"}})
+	resp, err := a.Run(metered(), []Message{{Role: "user", Content: "balance?"}})
 	if err != nil {
 		t.Fatal(err)
 	}

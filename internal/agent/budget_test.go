@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Lord1Egypt/atum/internal/database"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/adapter/simulation"
@@ -200,7 +203,7 @@ func TestMalformedToolArgumentsNotExecuted(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
-	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "go"}}); err != nil {
+	if _, err := a.Run(metered(), []Message{{Role: "user", Content: "go"}}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(secondBody, "invalid tool arguments") {
@@ -208,5 +211,70 @@ func TestMalformedToolArgumentsNotExecuted(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(parseToolArgs([]byte(""))), "map[]") {
 		t.Fatal("empty arguments mean no arguments")
+	}
+}
+
+// metered returns a context with a recording meter, for tests that exercise
+// provider protocols rather than budgets (unmetered requests are refused).
+func metered() context.Context { return budget.WithMeter(context.Background(), &recMeter{}) }
+
+// With no meter at all, no provider request is sent (R03).
+func TestNoUnmeteredProviderPath(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
+	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "go"}}); !errors.Is(err, budget.ErrUndeterminable) || hits.Load() != 0 {
+		t.Fatalf("err %v hits %d", err, hits.Load())
+	}
+}
+
+// Dashboard chat (no experiment) is charged to the global meter, and an
+// experiment request is charged to both (R03).
+func TestGlobalMeterChargesChatAndExperiments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"x"}}],"usage":{"prompt_tokens":7,"completion_tokens":3}}`))
+	}))
+	defer srv.Close()
+	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
+	db, err := database.Open(filepath.Join(t.TempDir(), "g.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	g, err := budget.NewDailyMeter(db, "global", 100_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SetGlobalMeter(g)
+	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "chat"}}); err != nil {
+		t.Fatal(err)
+	}
+	exp := &recMeter{}
+	if _, err := a.Run(budget.WithMeter(context.Background(), exp), []Message{{Role: "user", Content: "cycle"}}); err != nil {
+		t.Fatal(err)
+	}
+	used, _, _, _ := g.Used(context.Background())
+	if used != 20 || len(exp.settles) != 1 {
+		t.Fatalf("global used %d, experiment settles %d", used, len(exp.settles))
+	}
+}
+
+// A request cancelled or timed out mid-flight is charged its full
+// reservation: the provider may have billed it (R03).
+func TestCancelledRequestChargedInFull(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
+	m := &recMeter{}
+	ctx, cancel := context.WithTimeout(budget.WithMeter(context.Background(), m), 100*time.Millisecond)
+	defer cancel()
+	if _, err := a.Run(ctx, []Message{{Role: "user", Content: "go"}}); err == nil {
+		t.Fatal("expected a timeout")
+	}
+	if len(m.settles) != 1 || m.settles[0].outcome != budget.Failed {
+		t.Fatalf("settles %+v", m.settles)
 	}
 }

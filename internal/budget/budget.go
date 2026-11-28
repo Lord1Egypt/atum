@@ -118,3 +118,47 @@ func FromContext(ctx context.Context) Meter {
 	m, _ := ctx.Value(ctxKey{}).(Meter)
 	return m
 }
+
+// All combines meters: a request is admitted only if every meter admits
+// it (for example an experiment budget and the global daily budget). If a
+// later meter refuses, earlier reservations are released.
+func All(meters ...Meter) Meter {
+	var ms []Meter
+	for _, m := range meters {
+		if m != nil {
+			ms = append(ms, m)
+		}
+	}
+	return allMeter(ms)
+}
+
+type allMeter []Meter
+
+func (a allMeter) Reserve(ctx context.Context, b Bound) (Ticket, error) {
+	if len(a) == 0 {
+		return nil, fmt.Errorf("%w: no budget meter configured", ErrUndeterminable)
+	}
+	tickets := make(allTicket, 0, len(a))
+	for _, m := range a {
+		t, err := m.Reserve(ctx, b)
+		if err != nil {
+			tickets.Settle(NotSent, Usage{})
+			return nil, err
+		}
+		tickets = append(tickets, t)
+	}
+	return tickets, nil
+}
+
+type allTicket []Ticket
+
+// Settle settles every reservation and returns the first error.
+func (a allTicket) Settle(o Outcome, u Usage) error {
+	var first error
+	for _, t := range a {
+		if err := t.Settle(o, u); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}

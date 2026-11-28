@@ -57,6 +57,8 @@ type Agent struct {
 	// sessionID is stable for the agent's lifetime and sent to providers
 	// that document a session header.
 	sessionID string
+	// global is the process-wide daily budget (see SetGlobalMeter).
+	global *budget.DailyMeter
 }
 
 // New creates a new market agent.

@@ -163,9 +163,16 @@ type AgentConfig struct {
 	// SubAgentMaxTokensPerDay is the hard daily budget (UTC day, input plus
 	// output tokens) for all sub-agent inference. 0 uses the default; a
 	// negative value disables sub-agent inference.
-	SubAgentMaxTokensPerDay int            `yaml:"sub_agent_max_tokens_per_day"`
-	Model                   ModelConfig    `yaml:"model"`
-	Analysis                AnalysisConfig `yaml:"analysis"`
+	SubAgentMaxTokensPerDay int `yaml:"sub_agent_max_tokens_per_day"`
+	// GlobalMaxTokensPerDay caps all model inference (chat, experiments,
+	// sub-agents) per UTC day; 0 uses the default of 1,000,000.
+	GlobalMaxTokensPerDay int `yaml:"global_max_tokens_per_day"`
+	// GlobalMaxCostUSDPerDay caps all model spending per UTC day at the
+	// configured prices; 0 means no USD cap. With a cap, models without
+	// configured prices are refused.
+	GlobalMaxCostUSDPerDay float64        `yaml:"global_max_cost_usd_per_day"`
+	Model                  ModelConfig    `yaml:"model"`
+	Analysis               AnalysisConfig `yaml:"analysis"`
 }
 
 type ModelConfig struct {
