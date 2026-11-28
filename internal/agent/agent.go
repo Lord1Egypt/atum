@@ -68,6 +68,12 @@ func New(cfg *config.Config, adapters map[string]adapter.TradingAdapter, riskEng
 	}
 }
 
+// SetSubAgentInsight feeds a sub-agent's latest analysis into this agent's
+// system prompt.
+func (a *Agent) SetSubAgentInsight(eventType, text string) {
+	a.context.SetSubAgentInsight(eventType, text)
+}
+
 // SetMCPBridge connects external MCP tools to the agent.
 func (a *Agent) SetMCPBridge(bridge MCPBridge) {
 	a.tools.SetMCPBridge(bridge)

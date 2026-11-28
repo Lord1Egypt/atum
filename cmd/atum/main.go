@@ -22,7 +22,6 @@ import (
 	"github.com/Lord1Egypt/atum/internal/alert"
 	"github.com/Lord1Egypt/atum/internal/bot"
 	"github.com/Lord1Egypt/atum/internal/adapter/bybit"
-	"github.com/Lord1Egypt/atum/internal/agent"
 	"github.com/Lord1Egypt/atum/internal/api"
 	"github.com/Lord1Egypt/atum/internal/backtest"
 	"github.com/Lord1Egypt/atum/internal/config"
@@ -269,7 +268,6 @@ func serve() error {
 	// Initialize sub-agent system
 	subBus := subagent.NewEventBus()
 	agentMgr := subagent.NewAgentManager(subBus)
-	ctxBuilder := agent.NewContextBuilder(cfg, adapters, riskEngine, memStore)
 
 	defaultModel := cfg.Agent.Model.Primary
 
@@ -493,7 +491,7 @@ func serve() error {
 					// Extract the primary insight text from the event
 					insight := extractInsight(ev)
 					if insight != "" {
-						ctxBuilder.SetSubAgentInsight(eventType, insight)
+						srv.Agent().SetSubAgentInsight(eventType, insight)
 					}
 				}
 			}
@@ -506,7 +504,6 @@ func serve() error {
 		fmt.Printf("Sub-agents: %d registered\n", len(statuses))
 	}
 
-	_ = ctxBuilder // ctxBuilder will be used by chat engine in future
 
 	fmt.Printf("Atum %s starting...\n", internal.Version)
 	fmt.Printf("API server: http://%s\n", addr)

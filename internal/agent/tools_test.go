@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/adapter/simulation"
@@ -126,4 +127,58 @@ func TestMockProviderUsesGateway(t *testing.T) {
 	if live.placed.Load() != 0 {
 		t.Fatal("mock run touched the external exchange")
 	}
+}
+
+// Regression for G0-14: sub-agent insights reach the agent's prompt, in a
+// stable order, labeled, and stale ones are dropped.
+func TestSubAgentInsightsInPrompt(t *testing.T) {
+	cfg, _ := config.Load("")
+	a := New(cfg, nil, nil, nil, nil, nil)
+	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	a.context.now = func() time.Time { return clock }
+	a.SetSubAgentInsight("reflection", "old view")
+	clock = clock.Add(40 * time.Minute)
+	a.SetSubAgentInsight("narrative", "risk-off tone")
+	a.SetSubAgentInsight("analysis", strings.Repeat("x", 5000))
+	clock = clock.Add(2 * time.Minute)
+
+	p := a.context.BuildSystemPrompt(context.Background())
+	if strings.Contains(p, "old view") {
+		t.Fatal("stale insight must be dropped")
+	}
+	ai, ni := strings.Index(p, "### analysis"), strings.Index(p, "### narrative")
+	if ai < 0 || ni < 0 || ai > ni {
+		t.Fatalf("insights missing or unordered:\n%s", p)
+	}
+	if !strings.Contains(p, "hypotheses to verify") || !strings.Contains(p, "(2m0s ago)") {
+		t.Fatalf("label or age missing:\n%s", p)
+	}
+	if strings.Count(p, "x") > 1600 {
+		t.Fatal("insight not truncated")
+	}
+}
+
+// RD2-008: the prompt summarizes every connected venue, fictional first.
+func TestPortfolioSnapshotCoversAllVenues(t *testing.T) {
+	cfg, _ := config.Load("")
+	paper := simulation.New("paper", 1234)
+	paper.Connect(context.Background())
+	other := simulation.New("zeta", 99)
+	other.Connect(context.Background())
+	live := &connectedLive{liveExchange: &liveExchange{}}
+	cb := NewContextBuilder(cfg, map[string]adapter.TradingAdapter{"binance": live, "paper": paper, "zeta": other}, nil, nil)
+	for i := 0; i < 5; i++ {
+		p := cb.BuildSystemPrompt(context.Background())
+		pi, zi, bi := strings.Index(p, "Paper (fictional account) Balances"), strings.Index(p, "Zeta (fictional account) Balances"), strings.Index(p, "Binance (read-only external) Balances")
+		if pi < 0 || zi < 0 || bi < 0 || !(pi < zi && zi < bi) {
+			t.Fatalf("venues missing or unordered (%d %d %d):\n%s", pi, zi, bi, p)
+		}
+	}
+}
+
+type connectedLive struct{ *liveExchange }
+
+func (c *connectedLive) IsConnected() bool { return true }
+func (c *connectedLive) Capabilities() adapter.AdapterCaps {
+	return adapter.AdapterCaps{Name: "binance"}
 }

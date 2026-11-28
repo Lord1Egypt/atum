@@ -4,6 +4,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +22,22 @@ type ContextBuilder struct {
 	adapters         map[string]adapter.TradingAdapter
 	riskEngine       *risk.Engine
 	memory           *memory.Store
-	subAgentInsights map[string]string // eventType -> latest insight text
+	subAgentInsights map[string]insight // eventType -> latest insight
 	insightsMu       sync.RWMutex
+	now              func() time.Time
 }
+
+type insight struct {
+	text string
+	at   time.Time
+}
+
+// Sub-agent insights older than insightMaxAge are dropped from the prompt;
+// each is capped at insightMaxChars.
+const (
+	insightMaxAge   = 30 * time.Minute
+	insightMaxChars = 1500
+)
 
 // NewContextBuilder creates a context builder with access to all data sources.
 func NewContextBuilder(cfg *config.Config, adapters map[string]adapter.TradingAdapter, riskEngine *risk.Engine, mem *memory.Store) *ContextBuilder {
@@ -32,16 +46,43 @@ func NewContextBuilder(cfg *config.Config, adapters map[string]adapter.TradingAd
 		adapters:         adapters,
 		riskEngine:       riskEngine,
 		memory:           mem,
-		subAgentInsights: make(map[string]string),
+		subAgentInsights: make(map[string]insight),
+		now:              time.Now,
+	}
+}
+
+// writeInsights adds fresh sub-agent insights in a stable order, with their
+// age, labeled as model-generated hypotheses rather than facts.
+func (cb *ContextBuilder) writeInsights(b *strings.Builder) {
+	cb.insightsMu.RLock()
+	defer cb.insightsMu.RUnlock()
+	now := cb.now()
+	keys := make([]string, 0, len(cb.subAgentInsights))
+	for k, v := range cb.subAgentInsights {
+		if now.Sub(v.at) <= insightMaxAge {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	b.WriteString("## AI Sub-Agent Insights\nModel-generated analyses from ATUM sub-agents: hypotheses to verify with tools, not facts.\n")
+	for _, k := range keys {
+		v := cb.subAgentInsights[k]
+		fmt.Fprintf(b, "### %s (%s ago)\n%s\n\n", k, now.Sub(v.at).Round(time.Second), v.text)
 	}
 }
 
 // SetSubAgentInsight stores or updates a sub-agent insight keyed by event type.
 // These insights are included in the system prompt built by BuildSystemPrompt.
-func (cb *ContextBuilder) SetSubAgentInsight(eventType, insight string) {
+func (cb *ContextBuilder) SetSubAgentInsight(eventType, text string) {
 	cb.insightsMu.Lock()
 	defer cb.insightsMu.Unlock()
-	cb.subAgentInsights[eventType] = insight
+	if len(text) > insightMaxChars {
+		text = text[:insightMaxChars] + "..."
+	}
+	cb.subAgentInsights[eventType] = insight{text: text, at: cb.now()}
 }
 
 // BuildSystemPrompt creates a rich system prompt with real-time trading context.
@@ -121,24 +162,36 @@ func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 	cb.addMemoryContext(&b)
 
 	// Add sub-agent insights
-	cb.insightsMu.RLock()
-	if len(cb.subAgentInsights) > 0 {
-		b.WriteString("## AI Sub-Agent Insights\n")
-		for eventType, insight := range cb.subAgentInsights {
-			b.WriteString(fmt.Sprintf("### %s\n%s\n\n", eventType, insight))
-		}
-	}
-	cb.insightsMu.RUnlock()
+	cb.writeInsights(&b)
 
 	b.WriteString(fmt.Sprintf("## Current Time\n%s UTC\n", time.Now().UTC().Format("2006-01-02 15:04:05")))
 
 	return b.String()
 }
 
+// maxSnapshotVenues bounds how many venues are summarized in one prompt.
+const maxSnapshotVenues = 5
+
+// addPortfolioSnapshot summarizes every connected venue in a stable order,
+// virtual (fictional) venues first. Previously only one venue, picked by
+// random map order, was shown.
 func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.Builder) {
-	for name, adp := range cb.adapters {
-		if !adp.IsConnected() {
+	names := sortedKeys(cb.adapters)
+	sort.SliceStable(names, func(i, j int) bool {
+		return execution.IsVirtual(cb.adapters[names[i]]) && !execution.IsVirtual(cb.adapters[names[j]])
+	})
+	shown := 0
+	for _, name := range names {
+		adp := cb.adapters[name]
+		if !adp.IsConnected() || shown >= maxSnapshotVenues {
 			continue
+		}
+		shown++
+		label := strings.Title(name)
+		if execution.IsVirtual(adp) {
+			label += " (fictional account)"
+		} else {
+			label += " (read-only external)"
 		}
 
 		// Balances (with short timeout)
@@ -146,7 +199,7 @@ func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.B
 		balances, err := adp.GetBalances(subCtx)
 		cancel()
 		if err == nil && len(balances) > 0 {
-			b.WriteString(fmt.Sprintf("## %s Balances\n", strings.Title(name)))
+			b.WriteString(fmt.Sprintf("## %s Balances\n", label))
 			totalUSD := 0.0
 			for _, bal := range balances {
 				if bal.Total > 0.01 {
@@ -168,7 +221,7 @@ func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.B
 		positions, err := adp.GetPositions(subCtx2)
 		cancel2()
 		if err == nil && len(positions) > 0 {
-			b.WriteString(fmt.Sprintf("## %s Open Positions\n", strings.Title(name)))
+			b.WriteString(fmt.Sprintf("## %s Open Positions\n", label))
 			totalPnL := 0.0
 			for _, pos := range positions {
 				b.WriteString(fmt.Sprintf("- %s %s %.4f @ $%.2f (now $%.2f, PnL: $%.2f)\n",
@@ -177,7 +230,6 @@ func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.B
 			}
 			b.WriteString(fmt.Sprintf("- **Total unrealized PnL: $%.2f**\n\n", totalPnL))
 		}
-		break // Only first connected exchange for now
 	}
 }
 
