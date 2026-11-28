@@ -54,3 +54,11 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g4-provider-registry | `go test ./internal/agent/ -run 'Custom|OpenRouter|Gemini'` | 0 | configured chat_completions provider: two-step tool-call round trip against a mock server, custom header, stable session header, usage summed; Gemini key only in a header |
 | — | live calls to any external provider | NOT RUN | no credentials or spend authorization |
 | — | Responses API, budgets, streaming | NOT IMPLEMENTED | listed in docs/PROVIDER-COMPATIBILITY.md |
+
+## G3 MCP hardening (partial): 2026-11-28
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g3-mcp-allowlist | `go test -race -count=1 ./internal/mcp/` | 0 | fixture stdio server (test binary as child process): default deny, allowlist, execution tools blocked even when allowlisted, provider-safe names, untrusted labels, 64 KiB truncation, isError handling, notification skipping, 2 s timeout stops the server, duplicate server refused |
+| claude/g3-mcp-allowlist | `go test -race -count=1 ./...` | 0 | all packages ok |
+| — | Streamable HTTP transport, real MCP servers | NOT RUN / NOT IMPLEMENTED | |

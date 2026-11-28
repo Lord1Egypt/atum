@@ -81,7 +81,8 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 				continue
 			}
 			client := mcp.NewClient(srv.Name, srv.Command, srv.Args, srv.Env)
-			if err := mcpManager.Add(client); err != nil {
+			client.SetTimeout(time.Duration(srv.TimeoutSeconds) * time.Second)
+			if err := mcpManager.AddWithPolicy(client, mcp.Policy{Allow: srv.AllowTools}); err != nil {
 				fmt.Printf("MCP server %s: failed to connect: %v\n", srv.Name, err)
 				continue
 			}

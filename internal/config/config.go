@@ -60,6 +60,10 @@ type MCPServerEntry struct {
 	Args    []string `yaml:"args"`
 	Env     []string `yaml:"env,omitempty"`
 	Enabled bool     `yaml:"enabled"`
+	// AllowTools lists the server's tool names exposed to models. Empty
+	// exposes none. Execution-like tools are never exposed.
+	AllowTools     []string `yaml:"allow_tools"`
+	TimeoutSeconds int      `yaml:"timeout_seconds"`
 }
 
 type ServerConfig struct {
