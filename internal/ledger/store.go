@@ -461,6 +461,18 @@ func (s *Store) RealizedOnDay(ctx context.Context, accountID string, day time.Ti
 	return Units(sum.Int64), nil
 }
 
+// OrderByClientID returns the account's order with this client order ID.
+func (s *Store) OrderByClientID(ctx context.Context, accountID, clientID string) (Order, bool, error) {
+	o, err := scanOrder(s.db.QueryRowContext(ctx, orderSelect+` WHERE account_id = ? AND client_order_id = ?`, accountID, clientID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Order{}, false, nil
+	}
+	if err != nil {
+		return Order{}, false, err
+	}
+	return o, true, nil
+}
+
 func balanceTx(ctx context.Context, tx *sql.Tx, accountID, asset string) (amount, cost Units, err error) {
 	var a, c int64
 	err = tx.QueryRowContext(ctx, `SELECT amount, cost FROM virtual_balances WHERE account_id = ? AND asset = ?`,

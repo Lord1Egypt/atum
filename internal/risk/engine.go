@@ -51,7 +51,10 @@ type PortfolioState struct {
 	Balance       float64
 	OpenPositions int
 	TotalExposure float64 // total value of open positions
-	DailyPnL      float64 // realized PnL today
+	DailyPnL      float64 // today's realized PnL plus open losses (see execution.Gateway)
+	// SymbolExposure is the current value already held in the proposal's
+	// symbol; the position-size limit applies to the combined position.
+	SymbolExposure float64
 }
 
 // Engine performs pre-trade risk checks
@@ -93,7 +96,8 @@ func (e *Engine) Check(proposal TradeProposal, portfolio PortfolioState) CheckRe
 		return result
 	}
 	if !finite(proposal.StopLoss) || proposal.StopLoss < 0 ||
-		!finite(portfolio.Balance) || !finite(portfolio.TotalExposure) || !finite(portfolio.DailyPnL) {
+		!finite(portfolio.Balance) || !finite(portfolio.TotalExposure) || !finite(portfolio.DailyPnL) ||
+		!finite(portfolio.SymbolExposure) || portfolio.SymbolExposure < 0 {
 		result.Allowed = false
 		result.Reasons = append(result.Reasons, "invalid numeric input")
 		return result
@@ -106,13 +110,13 @@ func (e *Engine) Check(proposal TradeProposal, portfolio PortfolioState) CheckRe
 	}
 
 	orderValue := proposal.Size * proposal.Price
-	result.SizePct = orderValue / portfolio.Balance
+	result.SizePct = (portfolio.SymbolExposure + orderValue) / portfolio.Balance
 
 	// Check 1: Position size
 	if result.SizePct > limits.MaxPositionSizePct {
 		result.Allowed = false
 		result.Reasons = append(result.Reasons,
-			fmt.Sprintf("position size %.1f%% exceeds limit %.1f%%",
+			fmt.Sprintf("position size %.1f%% (including the existing position) exceeds limit %.1f%%",
 				result.SizePct*100, limits.MaxPositionSizePct*100))
 	}
 

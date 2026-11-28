@@ -89,81 +89,149 @@ func IsVirtual(venue adapter.TradingAdapter) bool {
 	return ok
 }
 
-// Place validates, risk-checks and submits an order. Checks and submission are
-// serialized so concurrent orders cannot both pass against the same state.
-func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order adapter.Order, stopLoss float64) (Decision, error) {
+// OrderLookup finds an order already recorded under a client order ID.
+type OrderLookup interface {
+	OrderByClientID(ctx context.Context, clientID string) (*adapter.Order, bool, error)
+}
+
+// ErrIdempotencyConflict means a client order ID was reused for a different
+// order.
+var ErrIdempotencyConflict = errors.New("execution denied: client order id reused for a different order")
+
+// FeeRater reports the venue's proportional fee on notional, so buys are
+// checked against cash including the fee.
+type FeeRater interface {
+	FeeRate() float64
+}
+
+// Evaluation is one authoritative risk decision for an order against one
+// quote snapshot and the venue's state at that moment.
+type Evaluation struct {
+	Quote adapter.Price
+	Risk  risk.CheckResult
+}
+
+// evaluate is the single risk evaluation used by both Preview and Place.
+// The caller holds g.mu.
+func (g *Gateway) evaluate(ctx context.Context, venue adapter.TradingAdapter, order adapter.Order, stopLoss float64) (Evaluation, error) {
 	if venue == nil || !IsVirtual(venue) {
-		return Decision{}, ErrExternalExecution
+		return Evaluation{}, ErrExternalExecution
 	}
 	if err := ctx.Err(); err != nil {
 		// A stopped experiment or cancelled request must not place a late order.
-		return Decision{}, fmt.Errorf("execution denied: %w", err)
+		return Evaluation{}, fmt.Errorf("execution denied: %w", err)
 	}
 	if g == nil || g.risk == nil {
-		return Decision{}, ErrNoRiskEngine
+		return Evaluation{}, ErrNoRiskEngine
 	}
 	if err := validate(order, stopLoss); err != nil {
-		return Decision{}, err
+		return Evaluation{}, err
 	}
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	filler, ok := venue.(QuoteFiller)
-	if !ok {
-		return Decision{}, fmt.Errorf("%w: venue cannot fill at an authorized quote", ErrExternalExecution)
+	if _, ok := venue.(QuoteFiller); !ok {
+		return Evaluation{}, fmt.Errorf("%w: venue cannot fill at an authorized quote", ErrExternalExecution)
 	}
 	quote, err := venue.GetPrice(ctx, order.Symbol)
 	if err != nil || quote == nil {
-		return Decision{}, fmt.Errorf("%w: %v", ErrStaleQuote, err)
+		return Evaluation{}, fmt.Errorf("%w: %v", ErrStaleQuote, err)
 	}
 	if err := g.validQuote(*quote, order.Symbol); err != nil {
-		return Decision{}, err
+		return Evaluation{}, err
 	}
-	ref := quote.Ask
-	if order.Side == adapter.SideSell {
-		ref = quote.Bid
-	}
-
 	positions, err := venue.GetPositions(ctx)
 	if err != nil {
-		return Decision{}, fmt.Errorf("execution denied: positions unavailable: %w", err)
+		return Evaluation{}, fmt.Errorf("execution denied: positions unavailable: %w", err)
 	}
-
-	var check risk.CheckResult
-	if order.Side == adapter.SideBuy {
-		state, err := PortfolioState(ctx, venue)
-		if err != nil {
-			return Decision{}, err
+	var held float64
+	for _, p := range positions {
+		if p.Symbol == order.Symbol && p.Side == adapter.SideBuy {
+			held += p.Size
 		}
-		if state.DailyPnL, err = g.dailyPnL(ctx, venue, positions); err != nil {
-			return Decision{}, err
-		}
-		check = g.risk.Check(risk.TradeProposal{
-			Symbol: order.Symbol, Side: "buy", Size: order.Size, Price: ref, StopLoss: stopLoss,
-		}, state)
-		if !check.Allowed {
-			return Decision{Risk: &check}, fmt.Errorf("%w: %s", ErrRiskRejected, strings.Join(check.Reasons, "; "))
-		}
-	} else {
+	}
+	ev := Evaluation{Quote: *quote}
+	if order.Side == adapter.SideSell {
 		// Short selling is not modeled: a sell may only reduce an existing long.
-		var held float64
-		for _, p := range positions {
-			if p.Symbol == order.Symbol && p.Side == adapter.SideBuy {
-				held += p.Size
-			}
-		}
 		if held < order.Size {
-			return Decision{}, fmt.Errorf("%w: hold %g %s, sell %g", ErrInsufficientHold, held, order.Symbol, order.Size)
+			return Evaluation{}, fmt.Errorf("%w: hold %g %s, sell %g", ErrInsufficientHold, held, order.Symbol, order.Size)
 		}
-		check = risk.CheckResult{Allowed: true, Reasons: []string{"reduces existing position"}}
+		ev.Risk = risk.CheckResult{Allowed: true, Reasons: []string{"reduces existing position"}}
+		return ev, nil
 	}
-
-	filled, err := filler.FillAtQuote(ctx, order, *quote)
+	state, err := PortfolioState(ctx, venue)
 	if err != nil {
-		return Decision{Risk: &check}, err
+		return Evaluation{}, err
 	}
-	return Decision{Order: filled, Risk: &check}, nil
+	if state.DailyPnL, err = g.dailyPnL(ctx, venue, positions); err != nil {
+		return Evaluation{}, err
+	}
+	state.SymbolExposure = held * quote.Bid
+	ev.Risk = g.risk.Check(risk.TradeProposal{
+		Symbol: order.Symbol, Side: "buy", Size: order.Size, Price: quote.Ask, StopLoss: stopLoss,
+	}, state)
+	fee := 0.0
+	if fr, ok := venue.(FeeRater); ok {
+		fee = fr.FeeRate()
+	}
+	if cost := order.Size * quote.Ask * (1 + fee); cost > state.Balance {
+		ev.Risk.Allowed = false
+		ev.Risk.Reasons = append(ev.Risk.Reasons, fmt.Sprintf("cost %.8f including fees exceeds available cash %.8f", cost, state.Balance))
+	}
+	if !ev.Risk.Allowed {
+		return ev, fmt.Errorf("%w: %s", ErrRiskRejected, strings.Join(ev.Risk.Reasons, "; "))
+	}
+	return ev, nil
+}
+
+// Preview runs the same evaluation as Place without submitting anything.
+// Its result is preliminary: Place re-evaluates against the then-current
+// quote and state, and may reject an order that a preview allowed.
+func (g *Gateway) Preview(ctx context.Context, venue adapter.TradingAdapter, order adapter.Order, stopLoss float64) (Evaluation, error) {
+	if g == nil {
+		return Evaluation{}, ErrNoRiskEngine
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.evaluate(ctx, venue, order, stopLoss)
+}
+
+// Place validates, risk-checks and submits an order. Evaluation and
+// submission are serialized so concurrent orders cannot both pass against
+// the same state, and the fill uses the evaluated quote.
+func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order adapter.Order, stopLoss float64) (Decision, error) {
+	if g == nil {
+		return Decision{}, ErrNoRiskEngine
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	// A retry of an order that already filled returns the original fill; it
+	// is not re-evaluated against a position that already includes it.
+	if err := validate(order, stopLoss); err != nil {
+		return Decision{}, err
+	}
+	if lk, ok := venue.(OrderLookup); ok && order.ClientOrderID != "" && IsVirtual(venue) {
+		prev, found, err := lk.OrderByClientID(ctx, order.ClientOrderID)
+		if err != nil {
+			return Decision{}, fmt.Errorf("execution denied: order lookup failed: %w", err)
+		}
+		if found {
+			if prev.Symbol != order.Symbol || prev.Side != order.Side || math.Abs(prev.Size-order.Size) > 1e-9 {
+				return Decision{}, fmt.Errorf("%w: %q", ErrIdempotencyConflict, order.ClientOrderID)
+			}
+			replay := risk.CheckResult{Allowed: true, Reasons: []string{"idempotent replay of an earlier fill"}}
+			return Decision{Order: prev, Risk: &replay}, nil
+		}
+	}
+	ev, err := g.evaluate(ctx, venue, order, stopLoss)
+	if err != nil {
+		if ev.Risk.Reasons != nil {
+			return Decision{Risk: &ev.Risk}, err
+		}
+		return Decision{}, err
+	}
+	filled, err := venue.(QuoteFiller).FillAtQuote(ctx, order, ev.Quote)
+	if err != nil {
+		return Decision{Risk: &ev.Risk}, err
+	}
+	return Decision{Order: filled, Risk: &ev.Risk}, nil
 }
 
 // Cancel cancels an order on a virtual venue only.

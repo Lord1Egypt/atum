@@ -82,6 +82,13 @@ func (s *SimAdapter) Capabilities() adapter.AdapterCaps {
 	}
 }
 
+// FeeRate returns the proportional fee charged on each fill's notional.
+func (s *SimAdapter) FeeRate() float64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.feeRate
+}
+
 // SetFeeRate sets the proportional fee charged on each fill's notional.
 func (s *SimAdapter) SetFeeRate(rate float64) error {
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate >= 1 {

@@ -1,6 +1,8 @@
 package execution
 
 import (
+	"strings"
+	"math"
 	"context"
 	"errors"
 	"fmt"
@@ -118,5 +120,65 @@ func TestDailyLossUnavailableFailsClosed(t *testing.T) {
 	v := missingPriceVenue{SimAdapter: sim, missing: "ETH/USDT"}
 	if _, err := g.Place(context.Background(), v, market(adapter.SideBuy, 1), 0); !errors.Is(err, ErrAccounting) {
 		t.Fatalf("want ErrAccounting, got %v", err)
+	}
+}
+
+// Preview and Place share one evaluation: the same daily loss, exposure and
+// quote rules decide both (R02). Previously risk_check ignored daily PnL.
+func TestPreviewAndPlaceAgree(t *testing.T) {
+	sim := newSim(10000)
+	g := NewGateway(risk.NewEngine(risk.DefaultLimits()))
+	if _, err := g.Place(context.Background(), sim, market(adapter.SideBuy, 5), 0); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		venue adapter.TradingAdapter
+		order adapter.Order
+	}{
+		{"daily loss", lossVenue{SimAdapter: sim, realized: -600}, market(adapter.SideBuy, 1)},
+		{"aggregate symbol exposure", sim, market(adapter.SideBuy, 6)}, // 5% held + 6% new > 10%
+		{"allowed", sim, market(adapter.SideBuy, 1)},
+		{"oversell", sim, market(adapter.SideSell, 50)},
+	}
+	for _, c := range cases {
+		_, perr := g.Preview(context.Background(), c.venue, c.order, 0)
+		_, xerr := g.Place(context.Background(), c.venue, c.order, 0)
+		if (perr == nil) != (xerr == nil) {
+			t.Errorf("%s: preview %v, place %v", c.name, perr, xerr)
+		}
+		if c.name != "allowed" && perr == nil {
+			t.Errorf("%s: preview must reject", c.name)
+		}
+	}
+}
+
+// A buy whose cost including fees exceeds cash is rejected before the fill.
+func TestFeeCountedAgainstCash(t *testing.T) {
+	sim := simulation.New("paper", 1000)
+	sim.SetPrice("BTC/USDT", 100)
+	if err := sim.SetFeeRate(0.01); err != nil {
+		t.Fatal(err)
+	}
+	limits := risk.DefaultLimits()
+	limits.MaxPositionSizePct, limits.MaxTotalExposurePct, limits.MaxOrderSize = 5, 5, 0
+	g := NewGateway(risk.NewEngine(limits))
+	_, err := g.Place(context.Background(), sim, market(adapter.SideBuy, 9.95), 0) // 995 + 9.95 fee > 1000
+	if !errors.Is(err, ErrRiskRejected) || !strings.Contains(err.Error(), "including fees") {
+		t.Fatalf("want fee-inclusive cash rejection, got %v", err)
+	}
+	if _, err := g.Place(context.Background(), sim, market(adapter.SideBuy, 9.8), 0); err != nil {
+		t.Fatalf("affordable order rejected: %v", err)
+	}
+}
+
+func TestPreviewRejectsNonFiniteAndUnsupported(t *testing.T) {
+	g := NewGateway(risk.NewEngine(risk.DefaultLimits()))
+	sim := newSim(10000)
+	if _, err := g.Preview(context.Background(), sim, market(adapter.SideBuy, math.Inf(1)), 0); !errors.Is(err, ErrInvalidOrder) {
+		t.Errorf("inf size: %v", err)
+	}
+	if _, err := g.Preview(context.Background(), sim, market(adapter.SideBuy, 1), 95); !errors.Is(err, ErrUnenforcedStop) {
+		t.Errorf("stop loss: %v", err)
 	}
 }

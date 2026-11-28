@@ -176,11 +176,10 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 					"symbol":    map[string]any{"type": "string", "description": "Trading pair"},
 					"side":      map[string]any{"type": "string", "enum": []string{"buy", "sell"}, "description": "Trade direction"},
 					"size":      map[string]any{"type": "number", "description": "Order quantity"},
-					"price":     map[string]any{"type": "number", "description": "Entry price"},
-					"stop_loss": map[string]any{"type": "number", "description": "Hypothetical stop loss price (optional; advisory, not enforced by virtual venues)"},
+					"stop_loss": map[string]any{"type": "number", "description": "Not supported: virtual venues hold no protective orders, so a stop_loss makes the preview fail"},
 					"exchange":  map[string]any{"type": "string", "default": "binance"},
 				},
-				"required": []string{"symbol", "side", "size", "price"},
+				"required": []string{"symbol", "side", "size"},
 			},
 		},
 		{
@@ -633,30 +632,34 @@ func (tr *ToolRegistry) execGetPositions(ctx context.Context, call ToolCall) Too
 }
 
 func (tr *ToolRegistry) execRiskCheck(ctx context.Context, call ToolCall) ToolResult {
-	if tr.riskEngine == nil {
-		return ToolResult{ID: call.ID, Content: `{"allowed":false,"reasons":["risk engine not configured"]}`, IsError: true}
-	}
-
 	adp, err := tr.getAdapter(call.Input)
 	if err != nil {
 		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
-	portfolio, err := execution.PortfolioState(ctx, adp)
+	order := adapter.Order{
+		Symbol: getString(call.Input, "symbol", ""),
+		Side:   adapter.Side(strings.ToUpper(getString(call.Input, "side", "buy"))),
+		Type:   adapter.OrderTypeMarket,
+		Size:   getFloat(call.Input, "size", 0),
+	}
+	// The same evaluation the execution gateway runs before a fill, against
+	// the current quote (a price in the input is ignored).
+	ev, err := tr.gateway.Preview(ctx, adp, order, getFloat(call.Input, "stop_loss", 0))
+	out := map[string]any{
+		"preliminary": true,
+		"note":        "Preview only. place_order re-evaluates against the quote and account state at execution time and may reject this order.",
+		"allowed":     err == nil,
+	}
+	if ev.Risk.Reasons != nil || ev.Risk.SizePct != 0 {
+		out["risk"] = ev.Risk
+	}
 	if err != nil {
-		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+		out["reason"] = err.Error()
+	} else {
+		out["quote"] = ev.Quote
 	}
-
-	proposal := risk.TradeProposal{
-		Symbol:   getString(call.Input, "symbol", ""),
-		Side:     strings.ToLower(getString(call.Input, "side", "buy")),
-		Size:     getFloat(call.Input, "size", 0),
-		Price:    getFloat(call.Input, "price", 0),
-		StopLoss: getFloat(call.Input, "stop_loss", 0),
-	}
-
-	result := tr.riskEngine.Check(proposal, portfolio)
-	data, _ := json.Marshal(result)
-	return ToolResult{ID: call.ID, Content: string(data)}
+	data, _ := json.Marshal(out)
+	return ToolResult{ID: call.ID, Content: string(data), IsError: err != nil}
 }
 
 func (tr *ToolRegistry) execCalcPositionSize(ctx context.Context, call ToolCall) ToolResult {

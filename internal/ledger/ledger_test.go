@@ -509,3 +509,33 @@ func TestQuoteProvenanceLabels(t *testing.T) {
 		t.Fatalf("labels %q %q", p.Provenance, r.Provenance)
 	}
 }
+
+// A retried order returns the original fill without re-evaluation, after a
+// restart too; a reused ID with a different payload is rejected (R02, R04).
+func TestGatewayIdempotentRetryAndConflict(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	s, db := openStore(t, path)
+	quotes := NewStaticQuotes()
+	quotes.Set("BTC/USDT", 100, 100, time.Now())
+	acct := newAccount(t, s, "alpha", "10000", "0")
+	g := execution.NewGateway(risk.NewEngine(risk.DefaultLimits()))
+	order := adapter.Order{ClientOrderID: "run1/call1", Symbol: "BTC/USDT", Side: adapter.SideBuy, Type: adapter.OrderTypeMarket, Size: 9}
+	first, err := g.Place(context.Background(), NewVenue(s, acct, quotes), order, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s2, _ := openStore(t, path)
+	v2 := NewVenue(s2, acct, quotes)
+	again, err := g.Place(context.Background(), v2, order, 0) // 9% held + 9% would exceed 10% if re-evaluated
+	if err != nil || again.Order.ID != first.Order.ID {
+		t.Fatalf("retry after restart: %v %+v", err, again.Order)
+	}
+	order.Size = 1
+	if _, err := g.Place(context.Background(), v2, order, 0); !errors.Is(err, execution.ErrIdempotencyConflict) {
+		t.Fatalf("conflicting reuse: %v", err)
+	}
+	if got := cash(t, s2, acct.ID); got != u(t, "9100") {
+		t.Fatalf("cash %s", got)
+	}
+}

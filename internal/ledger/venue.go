@@ -142,6 +142,16 @@ func (v *Venue) FillAtQuote(ctx context.Context, order adapter.Order, q adapter.
 	return toAdapterOrder(rec, v.name), nil
 }
 
+// OrderByClientID returns an earlier fill recorded under this client order
+// ID, so the gateway can replay it instead of re-evaluating a retry.
+func (v *Venue) OrderByClientID(ctx context.Context, clientID string) (*adapter.Order, bool, error) {
+	o, ok, err := v.store.OrderByClientID(ctx, v.accountID, clientID)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return toAdapterOrder(o, v.name), true, nil
+}
+
 func toAdapterOrder(o Order, venue string) *adapter.Order {
 	side := adapter.SideBuy
 	if o.Side == Sell {
@@ -170,6 +180,17 @@ func (v *Venue) CancelOrder(context.Context, string) error {
 
 func (v *Venue) GetOpenOrders(context.Context) ([]adapter.Order, error) {
 	return []adapter.Order{}, nil
+}
+
+// FeeRate returns the account's proportional fee, for cost checks before a
+// fill. It returns 1 (all cash) if the account cannot be read, so the check
+// fails closed.
+func (v *Venue) FeeRate() float64 {
+	acct, err := v.store.Account(context.Background(), v.accountID)
+	if err != nil {
+		return 1
+	}
+	return acct.FeeRate.Float()
 }
 
 func (v *Venue) GetBalances(ctx context.Context) ([]adapter.Balance, error) {
