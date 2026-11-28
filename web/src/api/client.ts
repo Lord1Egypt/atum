@@ -159,6 +159,7 @@ export interface ExperimentSpec {
   trigger_move_pct?: number
   persona?: string
   persona_version?: string
+  max_cost_usd?: number
 }
 
 export interface Persona {
@@ -179,6 +180,7 @@ export interface Experiment {
   cycles: number
   consecutive_failures: number
   tokens_used: number
+  cost_usd: number
   created_at: string
   started_at?: string
   ended_at?: string

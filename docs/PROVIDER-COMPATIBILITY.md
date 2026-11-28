@@ -31,6 +31,8 @@ providers:
     timeout_seconds: 120
     key_optional: false
     disabled: false
+    price_input_per_mtok: 0.27   # USD per million tokens; check the provider's current price list
+    price_output_per_mtok: 1.10  # omit if unknown (then cost caps cannot be used)
 ```
 
 An entry whose `id` matches a built-in replaces that built-in. This is how you point `openai` at a compatible proxy.
@@ -51,7 +53,7 @@ An entry whose `id` matches a built-in replaces that built-in. This is how you p
 
 ## Not yet implemented
 
-- Budgets and cost accounting: per-run token/time limits, daily and monthly spend, reservations.
+- Global daily and monthly spend limits across experiments and chat. Per-experiment token and USD caps exist (docs/EXPERIMENTS.md).
 - Model discovery (`/models`), capability negotiation, streaming, retries with `Retry-After`, circuit breakers.
 - Live checks against OpenCode, DeepSeek, GLM, Qwen, MiniMax or Kimi. These need your credentials and explicit approval to spend.
 - API keys stored by `atum models setup` in the encrypted vault are **not** read by the agent; only environment variables and key files are (audit G0-22).

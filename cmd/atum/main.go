@@ -416,6 +416,17 @@ func serve() error {
 		}
 		return p.Last, nil
 	})
+	expMgr.SetPricing(func() (float64, float64, bool) {
+		id, _, _ := strings.Cut(cfg.Agent.Model.Primary, "/")
+		if id == "mock" {
+			return 0, 0, true // scripted agent: no inference, no cost
+		}
+		prov, err := provider.Resolve(cfg.Providers, id)
+		if err != nil {
+			return 0, 0, false
+		}
+		return prov.Prices()
+	})
 	srv.SetExperimentManager(expMgr)
 	defer expMgr.Shutdown()
 

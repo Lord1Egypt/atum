@@ -42,6 +42,19 @@ type Spec struct {
 	// KeyOptional allows calls without a key (local servers such as Ollama).
 	KeyOptional bool `yaml:"key_optional"`
 	Disabled    bool `yaml:"disabled"`
+	// Prices in USD per million tokens, checked by the operator against the
+	// provider's current price list. Nil means unknown; unknown prices are
+	// never treated as free.
+	PriceInputPerMTok  *float64 `yaml:"price_input_per_mtok,omitempty"`
+	PriceOutputPerMTok *float64 `yaml:"price_output_per_mtok,omitempty"`
+}
+
+// Prices returns the per-token prices and whether both are known.
+func (s Spec) Prices() (in, out float64, known bool) {
+	if s.PriceInputPerMTok == nil || s.PriceOutputPerMTok == nil || *s.PriceInputPerMTok < 0 || *s.PriceOutputPerMTok < 0 {
+		return 0, 0, false
+	}
+	return *s.PriceInputPerMTok / 1e6, *s.PriceOutputPerMTok / 1e6, true
 }
 
 // Builtins are the providers available without configuration. OpenRouter is

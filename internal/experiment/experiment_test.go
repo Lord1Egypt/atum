@@ -430,3 +430,30 @@ func TestPersonaPromptAndVersionRecorded(t *testing.T) {
 		t.Fatalf("stale prompt version must not run: failures %d events %+v", f.Failures, events)
 	}
 }
+
+func TestCostBudget(t *testing.T) {
+	r := &fakeRunner{tokens: 1000} // 1000 input tokens per cycle
+	m := newManager(t, r, "")
+	sp := spec(100)
+	sp.MaxCostUSD = 0.01
+	if _, err := m.Create(sp); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a cost cap without pricing must be rejected: %v", err)
+	}
+	m.SetPricing(func() (float64, float64, bool) { return 0, 0, false })
+	if _, err := m.Create(sp); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a cost cap with unknown price must be rejected: %v", err)
+	}
+	// $3 per million input tokens: $0.003 per cycle.
+	m.SetPricing(func() (float64, float64, bool) { return 3.0 / 1e6, 15.0 / 1e6, true })
+	e, err := m.Create(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Start(e.ID)
+	done := waitStatus(t, m, e.ID, Completed)
+	// After 2 cycles $0.006 spent plus $0.003 reserved < $0.01, so a third runs;
+	// after 3, $0.009 + $0.003 >= $0.01 stops it.
+	if r.calls.Load() != 3 || !strings.Contains(done.Reason, "cost budget reached") || done.CostUSD < 0.0089 || done.CostUSD > 0.0091 {
+		t.Fatalf("calls %d cost %.5f reason %q", r.calls.Load(), done.CostUSD, done.Reason)
+	}
+}

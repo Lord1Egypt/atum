@@ -79,7 +79,15 @@ type Spec struct {
 	// record names the exact prompt; clients cannot choose it.
 	Persona        string `json:"persona,omitempty"`
 	PersonaVersion string `json:"persona_version,omitempty"`
+	// MaxCostUSD is a hard spend cap computed from reported tokens and the
+	// model's configured prices. Creating an experiment with a cap fails if
+	// the price is unknown.
+	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
 }
+
+// PricingFunc returns USD per input and output token for the configured
+// model, and whether the prices are known.
+type PricingFunc func() (in, out float64, known bool)
 
 // PriceFunc returns the current price of a symbol on a venue; used by event
 // triggers.
@@ -94,6 +102,8 @@ type Experiment struct {
 	Cycles     int        `json:"cycles"`
 	Failures   int        `json:"consecutive_failures"`
 	TokensUsed int        `json:"tokens_used"`
+	CostUSD    float64    `json:"cost_usd"`
+	LastCost   float64    `json:"last_cycle_cost_usd"`
 	CreatedAt  time.Time  `json:"created_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
@@ -136,7 +146,11 @@ type Manager struct {
 	// prices and checkEvery drive event triggers.
 	prices     PriceFunc
 	checkEvery time.Duration
+	pricing    PricingFunc
 }
+
+// SetPricing enables cost accounting and max_cost_usd enforcement.
+func (m *Manager) SetPricing(f PricingFunc) { m.pricing = f }
 
 // SetPriceFunc enables price-move triggers.
 func (m *Manager) SetPriceFunc(f PriceFunc) { m.prices = f }
@@ -172,6 +186,8 @@ var schema = []string{
 var addedColumns = []struct{ table, column, ddl string }{
 	{"experiments", "tokens_used", `ALTER TABLE experiments ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`},
 	{"experiment_events", "tokens", `ALTER TABLE experiment_events ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`},
+	{"experiments", "cost_usd", `ALTER TABLE experiments ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`},
+	{"experiments", "last_cost_usd", `ALTER TABLE experiments ADD COLUMN last_cost_usd REAL NOT NULL DEFAULT 0`},
 }
 
 func ensureColumns(db *sql.DB) error {
@@ -256,6 +272,17 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 		return Experiment{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	spec.Persona, spec.PersonaVersion = persona.Name, persona.Version
+	if spec.MaxCostUSD < 0 || spec.MaxCostUSD > 10_000 {
+		return Experiment{}, fmt.Errorf("%w: max_cost_usd must be between 0 (no cap) and 10000", ErrInvalid)
+	}
+	if spec.MaxCostUSD > 0 {
+		if m.pricing == nil {
+			return Experiment{}, fmt.Errorf("%w: max_cost_usd needs model prices, but no pricing is configured", ErrInvalid)
+		}
+		if _, _, known := m.pricing(); !known {
+			return Experiment{}, fmt.Errorf("%w: the model's price is unknown; set price_input_per_mtok and price_output_per_mtok for its provider", ErrInvalid)
+		}
+	}
 	if spec.TriggerMovePct != 0 && (spec.TriggerMovePct < 0.05 || spec.TriggerMovePct > 50) {
 		return Experiment{}, fmt.Errorf("%w: trigger_move_pct must be 0 (off) or between 0.05 and 50", ErrInvalid)
 	}
@@ -279,12 +306,12 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 
 // Get returns one experiment.
 func (m *Manager) Get(id string) (Experiment, error) {
-	return m.scan(m.db.QueryRow(`SELECT id, spec, status, reason, cycles, failures, tokens_used, created_at, started_at, ended_at FROM experiments WHERE id = ?`, id))
+	return m.scan(m.db.QueryRow(`SELECT id, spec, status, reason, cycles, failures, tokens_used, cost_usd, last_cost_usd, created_at, started_at, ended_at FROM experiments WHERE id = ?`, id))
 }
 
 // List returns all experiments, newest first.
 func (m *Manager) List() ([]Experiment, error) {
-	rows, err := m.db.Query(`SELECT id, spec, status, reason, cycles, failures, tokens_used, created_at, started_at, ended_at FROM experiments ORDER BY created_at DESC`)
+	rows, err := m.db.Query(`SELECT id, spec, status, reason, cycles, failures, tokens_used, cost_usd, last_cost_usd, created_at, started_at, ended_at FROM experiments ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +331,7 @@ func (m *Manager) scan(row interface{ Scan(...any) error }) (Experiment, error) 
 	var e Experiment
 	var spec, created string
 	var started, ended sql.NullString
-	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &e.TokensUsed, &created, &started, &ended); err != nil {
+	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &e.TokensUsed, &e.CostUSD, &e.LastCost, &created, &started, &ended); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Experiment{}, ErrNotFound
 		}
@@ -461,6 +488,12 @@ func (m *Manager) loop(ctx context.Context, id string, e Experiment) {
 			m.finish(id, Completed, fmt.Sprintf("reached max_minutes %d", cur.Spec.MaxMinutes))
 			return
 		}
+		// Reserve the last cycle's cost before dispatching the next one.
+		if cur.Spec.MaxCostUSD > 0 && cur.CostUSD+cur.LastCost >= cur.Spec.MaxCostUSD {
+			m.finish(id, Completed, fmt.Sprintf("cost budget reached: spent $%.4f of $%.2f (next cycle reserved $%.4f)",
+				cur.CostUSD, cur.Spec.MaxCostUSD, cur.LastCost))
+			return
+		}
 		if cur.TokensUsed >= cur.Spec.MaxTokens {
 			m.finish(id, Completed, fmt.Sprintf("token budget exhausted: used %d of %d", cur.TokensUsed, cur.Spec.MaxTokens))
 			return
@@ -593,11 +626,17 @@ Use tools to observe current data for these symbols on venue %q. Decide one of: 
 	for _, t := range resp.ToolsUsed {
 		tools = append(tools, t.Name)
 	}
-	tokens := 0
+	tokens, cost := 0, 0.0
 	if resp.Usage != nil {
 		tokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+		if m.pricing != nil {
+			if in, out, known := m.pricing(); known {
+				cost = float64(resp.Usage.InputTokens)*in + float64(resp.Usage.OutputTokens)*out
+			}
+		}
 	}
-	m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = 0, tokens_used = tokens_used + ? WHERE id = ?`, tokens, e.ID)
+	m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = 0, tokens_used = tokens_used + ?,
+		cost_usd = cost_usd + ?, last_cost_usd = ? WHERE id = ?`, tokens, cost, cost, e.ID)
 	m.event(e.ID, Event{Kind: "cycle", Cycle: n, Trigger: trigger, Tools: tools, Text: resp.Content, Model: resp.Model,
 		Duration: dur, Tokens: tokens})
 	return resp.Usage != nil

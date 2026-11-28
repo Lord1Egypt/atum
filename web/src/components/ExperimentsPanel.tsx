@@ -19,7 +19,7 @@ export default function ExperimentsPanel() {
   const [events, setEvents] = useState<ExperimentEvent[]>([])
   const [error, setError] = useState('')
   const [personas, setPersonas] = useState<Persona[]>([])
-  const [form, setForm] = useState({ name: '', objective: '', venue: '', symbols: 'BTC/USDT', interval: 60, cycles: 60, minutes: 60, tokens: 200000, movePct: 0, persona: 'standard' })
+  const [form, setForm] = useState({ name: '', objective: '', venue: '', symbols: 'BTC/USDT', interval: 60, cycles: 60, minutes: 60, tokens: 200000, movePct: 0, persona: 'standard', maxCost: 0 })
 
   const refresh = useCallback(() => {
     fetchExperiments().then(setList).catch(e => setError(String(e.message || e)))
@@ -62,6 +62,7 @@ export default function ExperimentsPanel() {
       interval_seconds: form.interval, max_cycles: form.cycles, max_minutes: form.minutes, max_tokens: form.tokens,
       trigger_move_pct: form.movePct > 0 ? form.movePct : undefined,
       persona: form.persona,
+      max_cost_usd: form.maxCost > 0 ? form.maxCost : undefined,
     })
       .then(x => { setSelected(x.id); refresh() })
       .catch(err => setError(String(err.message || err)))
@@ -92,6 +93,7 @@ export default function ExperimentsPanel() {
             <label>Max cycles<input className={input} type="number" min={1} value={form.cycles} onChange={e => setForm({ ...form, cycles: +e.target.value })} /></label>
             <label>Max minutes<input className={input} type="number" min={1} value={form.minutes} onChange={e => setForm({ ...form, minutes: +e.target.value })} /></label>
             <label>Max tokens<input className={input} type="number" min={1} value={form.tokens} onChange={e => setForm({ ...form, tokens: +e.target.value })} /></label>
+            <label className="col-span-2">Max cost USD (0 = token cap only; needs configured model prices)<input className={input} type="number" min={0} step={0.01} value={form.maxCost} onChange={e => setForm({ ...form, maxCost: +e.target.value })} /></label>
             <label className="col-span-2">Wake early on price move % (0 = schedule only)<input className={input} type="number" min={0} max={50} step={0.05} value={form.movePct} onChange={e => setForm({ ...form, movePct: +e.target.value })} /></label>
           </div>
           <button type="submit" className="mt-1 rounded bg-[rgba(99,102,241,0.15)] text-[#a5b4fc] text-[12px] font-semibold py-1.5 border-none cursor-pointer">Create</button>
@@ -108,7 +110,7 @@ export default function ExperimentsPanel() {
                 <span className="text-[10px] font-bold uppercase" style={{ color: statusColor[x.status] }}>{x.status}</span>
               </div>
               <div className="text-[10px] text-[var(--text-3)] mono">
-                {x.cycles}/{x.spec.max_cycles} cycles · {x.tokens_used.toLocaleString()}/{x.spec.max_tokens?.toLocaleString()} tokens · {x.spec.venue} · {x.spec.persona || 'standard'}
+                {x.cycles}/{x.spec.max_cycles} cycles · {x.tokens_used.toLocaleString()}/{x.spec.max_tokens?.toLocaleString()} tokens · ${(x.cost_usd ?? 0).toFixed(4)}{x.spec.max_cost_usd ? ` of $${x.spec.max_cost_usd}` : ''} · {x.spec.venue} · {x.spec.persona || 'standard'}
               </div>
             </div>
           ))}
