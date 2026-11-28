@@ -99,3 +99,54 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g7a-security-audit | `scripts/ui_check.py` (headless Chromium) | 0 | PASS, no page errors |
 | claude/ci-gitea-runner and later | Gitea Actions runs 16 and 17 (self-hosted runner) | success | go and bun jobs passed; docker job skipped by design |
 | — | govulncheck, gosec, image scan | NOT RUN | blocked by session automation policy; see SECURITY-AUDIT.md R-3 |
+
+## PR #4 remediation: 2026-11-28, branch `claude/pr4-remediation`, host: laptop WSL2 (Linux 6.18, amd64), go1.26.11, Docker 29.9.3, bun 1.3.14
+
+Base `e7d9a910` (GitHub PR #4 head and Gitea `main`). "HEAD" below means the commit named in the Revision column; the final branch head is reported in the PR description.
+
+**Data labels.** *Fixture*: recorded or hand-written protocol responses (httptest servers). *Synthetic*: ATUM's deterministic quote generator. *Mock*: the scripted `mock/fixture-agent` provider, which performs no inference. No live market data, real exchange or real model was used.
+
+### Regression tests that fail before their fix (demonstrated)
+
+| Finding | Test | Before (revision) | After |
+|---|---|---|---|
+| A03 cross-account access | `internal/agent/scope_test.go:TestScopeBlocksCrossAccountAccess`, `TestMockProviderObeysScope` | FAIL on 498f68c: an order filled on acct-b; the mock bought ETH on acct-a | PASS |
+| A08 quote mismatch | `internal/ledger/ledger_test.go:TestGatewayFillUsesAuthorizedQuote` | FAIL on ec0ca18^: authorized at 100, filled at 200 | PASS |
+| A10 / N01 Gemini idempotency | `internal/agent/idempotency_test.go:TestGeminiOrdersAcrossRunsAreDistinct` | FAIL on ec0ca18: one fill for two runs | PASS |
+| A01 overshoot | `TestTokenBudgetStopsNewCycles` (old) accepted 1,200 tokens against 1,000 | removed | replaced by `TestTokenBudgetNeverOvershoots` (used 1,600 of 2,000; the request that would not fit was never sent) |
+
+The other new tests (budgets, missing usage, lifecycle, persistence failures, daily loss, stop-loss, historical data, MCP, provenance, WebSocket tickets) exercise behaviour that did not exist before, so a before/after failure was not separately demonstrated for each.
+
+### Commands
+
+| Revision | Command | Exit | Result |
+|---|---|---|---|
+| 0ab9ce5 | `go mod verify` | 0 | all modules verified |
+| 0ab9ce5 | `go vet ./...`; `GOOS=linux GOARCH=arm64 go vet ./...` | 0 | clean |
+| 0ab9ce5 | `go test -race -count=1 -json ./...` | 0 | 645 tests and subtests pass, 1 skip (MCP fixture helper process), 33 packages; 45 s |
+| 0ab9ce5 | `go test -count=1 -coverprofile ./...` | 0 | 59.9 % statement coverage (see PERFORMANCE-REPORT.md for per-package figures) |
+| 0ab9ce5 | `go test -race -count=3 -run 'Rapid\|Overlap' ./internal/experiment/` | 0 | lifecycle concurrency tests stable over 3 runs |
+| 3217c93 | `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath ./cmd/atum` | 0 | ELF aarch64, static, 18,363,743 bytes, sha256 `bb7dde2f701f1c4fbfdde9240f09166fa2c4d049b5f965eed691084edce47c36` |
+| 3217c93 | `docker buildx build --platform linux/arm64 --load -t atum:arm64 .` then `docker run --platform linux/arm64` (QEMU) | 0 | `atum version`: Atum 0.1.0; `serve`: health 200, no token 401, token 200 |
+| 80c2040 | web `bun install --frozen-lockfile && bun run build` (oven/bun:1.3.14) | 0 | `tsc -b` and vite build pass; bundle contains no tradingview, googleapis, localStorage token write or access_token |
+| 80c2040 | cli `bun test`; plugins/runtime `bun test`; `bun audit` in both | 0 | 47/47 and 158/158 pass; 0 vulnerabilities |
+| 6f19e27 | `scripts/smoke-offline.sh` | 0 | PASS: doctor, health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, accounts and CSV export, backup, no token in logs |
+| 80c2040 | `scripts/ui_check.py` (mcr.microsoft.com/playwright/python:v1.48.0-jammy, headless Chromium) against the Compose stack | 0 | PASS: no page errors; CSP header strict; token not in localStorage; no third-party requests; no TradingView widget; synthetic quotes labeled SYNTHETIC; experiment created, started, stopped; fictional long position shown |
+| 0ab9ce5 | govulncheck v1.10.0 (in golang 1.26.11 image) | 0 | No vulnerabilities found |
+| 0ab9ce5 | staticcheck v0.8.2 | 0 | clean |
+| 0ab9ce5 | gosec v2.30.0 | 1 (findings) | 129 findings, triaged in SECURITY-AUDIT.md §6.3 |
+| c49cea5 | gitleaks v8.28.0 `dir` | 0 | no leaks found (60-commit history scan: 6 findings, 5 third-party credentials now redacted in the tree, 1 test constant) |
+| 6f19e27 | Trivy 0.67.2 `fs` (vuln, misconfig) and `image atum:local` | 0 | 0 findings |
+| 6f19e27 | hadolint v2.14.0; `docker compose config -q` | 0 | clean |
+| 6f19e27 | Trivy CycloneDX SBOM of `atum:local` | 0 | 24 components |
+| 3217c93 | Gitea Actions run 25 (PR #28) | see PR | recorded in the PR description |
+
+### Not run
+
+| Check | Reason |
+|---|---|
+| Real model, live market data, cTrader | No credentials or authorization (owner decision) |
+| Physical ARM64 (ThothOS) | No device access in this session; emulation only |
+| Soak test (hours, ten experiments, outages) | Not run; RD-002 G7 |
+| Property or fuzz tests for the ledger | Not added in this remediation |
+| GitHub-hosted CI on the new workflow | Runs when the branch is pushed to `research-alpha` (PR #4) |

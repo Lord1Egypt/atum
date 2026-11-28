@@ -1,5 +1,7 @@
 # ATUM security audit (RD-002 G7A)
 
+> **Revision 2 (2026-11-28, PR #4 remediation).** Section 6 adds the pinned scanner results (govulncheck, gosec, staticcheck, gitleaks, Trivy, hadolint, SBOM) and the security fixes made after the independent review of PR #4. Rows in sections 1 and 5 that this revision supersedes are marked. The original verdict below missed several P1 defects that the independent review then found (budget overshoot, cross-account access, overlapping workers, phantom stop-losses, quote mismatch, historical pagination); see AUDIT-FINDINGS.json.
+
 **Date:** 2026-11-28 · **Auditor:** Claude Code (developer role; independent Codex review still required per AGENTS.md) · **Scope:** the full stacked change set on Gitea (#1 to #27) plus the untouched legacy code it depends on.
 
 This is an evidence-based assessment, not a guarantee. No "cannot be hacked" claim is made. Severity follows AGENTS.md (P0 to P3).
@@ -11,7 +13,7 @@ This is an evidence-based assessment, not a guarantee. No "cannot be hacked" cla
 | Secret scan, all 46 commits plus the 4,405-file strategy library | `git grep` over every revision for OpenAI/Anthropic, GitHub, AWS, Slack and Telegram token patterns, private-key blocks, and hardcoded `api_key/secret/password = "…"` literals | PASS: nothing found |
 | JS dependencies (dashboard, CLI, plugin runtime) | `bun audit` (bun 1.3.14) | dashboard 23 advisories (11 high), all build-time, fixed to 0; CLI and plugin runtime 0 |
 | Go dependencies | manual version review of `go.mod`; toolchain patch level | stdlib 14 patch releases behind, fixed (S-01); module versions current |
-| `govulncheck`, `gosec`, container image scan | — | **NOT RUN**: fetching these third-party tools was blocked by this session's automation policy. Recommendation in §5. |
+| `govulncheck`, `gosec`, container image scan | — | NOT RUN in revision 1; **run in revision 2**, see §6 |
 | Static analysis | `go vet ./...` | PASS |
 | Manual review | auth, origin/CORS, WebSocket, static serving, execution gateway, ledger, experiments, provider HTTP, MCP stdio and HTTP, vault, config files, exchange adapters, Telegram bot, plugin IPC, CLI, npm scripts, Docker/Compose, CI | findings below |
 | Regression tests | `go test -race ./...`, Bun suites, Docker smoke, headless-browser check | PASS (see TEST-EVIDENCE.md) |
@@ -54,12 +56,68 @@ Details: REPOSITORY-AUDIT.md.
 | ID | Risk | Recommendation |
 |---|---|---|
 | R-1 | The Gitea runner container holds the host Docker socket (inherent to act_runner). Job containers do not. | Keep the repository private and owner-only; or move the runner to a dedicated VM. |
-| R-2 | The dashboard embeds the external TradingView widget script (supply chain, privacy, breaks fully offline use). | Replace it with a local chart, or add a strict CSP `script-src` allowlist. |
-| R-3 | `govulncheck`, `gosec` and an image scan (Trivy or Grype) were not run. | Add `go run golang.org/x/vuln/cmd/govulncheck@<pinned>` and an image scan to CI; review the results. |
+| R-2 | ~~The dashboard embeds the external TradingView widget script.~~ **Resolved in revision 2** (A12): widget removed, strict same-origin CSP. | — |
+| R-3 | ~~Scanners not run.~~ **Resolved in revision 2**: pinned scanners run locally and in CI (§6). | — |
 | R-4 | One shared operator token: no per-user roles or per-client scopes (RD-002 asks for scoped research clients). | Add scoped tokens (read-only, experiment-control, admin) before exposing ATUM beyond localhost. |
 | R-5 | No rate limiting on the API (the token is required, so risk is low). | Add a per-token limiter if the API is exposed through a proxy. |
 | R-6 | Legacy live adapters (Binance, Bybit, OKX, DEX, MT5) are still compiled in. Orders cannot reach them, but configured keys are held in memory. | Use **read-only** exchange API keys only; consider build-tagging the live order code out of the research build. |
 | R-7 | Vault master password handling and key rotation are not reviewed end to end. | Review the `atum init` and vault flows before storing real credentials. |
 | R-8 | Independent review: this audit was performed by the same agent that wrote the code. | Run the Codex review (AGENTS.md) on the stack before merging to GitHub `main`. |
 
-**Verdict:** no known unresolved P0 or P1 issue in the fictional-research deployment as configured by default (offline, loopback, token auth). The residual risks above are accepted only by the owner.
+**Revision 1 verdict (superseded):** no known unresolved P0 or P1 issue. The independent review proved this wrong; see the revision 2 verdict in §6.5.
+
+## 6. Revision 2: scanner results and PR #4 remediation (2026-11-28)
+
+### 6.1 Tools (all version-pinned)
+
+| Check | Tool and version | Result after fixes | Notes |
+|---|---|---|---|
+| Go vulnerabilities (call graph) | govulncheck v1.10.0, run with Go 1.26.11 | **No vulnerabilities found** (exit 0) | Before: 1 reachable (GO-2026-6278, gorilla/websocket), 3 in imported chi packages, 18 module-level |
+| Go static analysis | staticcheck v0.8.2 | **exit 0** | Fixed: unused code, deprecated `strings.Title`, nil contexts in tests |
+| Go security lint | gosec v2.30.0 | 129 findings, all triaged (§6.3); report-only in CI | Fixed G112 (slow-header DoS) and the material G104 cases |
+| Secret scan | gitleaks v8.28.0 (`dir` and 60-commit `git` modes) | working tree: **no leaks found** | 5 third-party credentials redacted in the strategy library; they remain in history (§6.4) |
+| Filesystem vulnerabilities and misconfiguration | Trivy 0.67.2 `fs` (strategy library and node_modules skipped) | **0** | Before: CVE-2026-114437 (chi < 5.4.0) |
+| Container image | Trivy 0.67.2 `image` | **0** (debian 13.8 base and Go binary) | Before: outdated ca-certificates and tzdata in the distroless debian12 base |
+| Dockerfile | hadolint v2.14.0 | 0 findings | |
+| Compose | `docker compose config -q`; Trivy misconfig | valid; 0 | |
+| JavaScript dependencies | `bun audit` (bun 1.3.14) in cli and plugins/runtime | 0 vulnerabilities | |
+| SBOM | Trivy CycloneDX of `atum:local` | generated (24 components); a CI artifact on GitHub | |
+
+### 6.2 Security fixes in revision 2
+
+| Commit | Finding | Fix |
+|---|---|---|
+| f79e274 | Go 1.25 is out of upstream support (1.27 and 1.26 are current); vulnerable chi, gorilla/websocket, x/crypto, x/net, x/sys. The fixed x/crypto and x/net need Go 1.26. | Go 1.26.0 / toolchain go1.26.11, upgraded modules. **Owner may veto**: reverting needs reverting the module upgrades too, which reintroduces module-level advisories. |
+| 6f19e27 | chi CVE-2026-114437; stale distroless debian12 base | chi v5.4.0; `static-debian13:nonroot` pinned by digest |
+| 33e90ca | MCP stdio servers inherited every parent secret (provider keys, operator token); HTTP MCP ignored cancellation | Minimal environment, caller context, argument and concurrency limits |
+| a83245f | Third-party TradingView script beside the operator token; token in localStorage; token in the WebSocket URL; weak CSP; Google Fonts | Local chart, sessionStorage, single-use 30 s WebSocket tickets, strict same-origin CSP |
+| dd8234c | Sub-agent inference billed but unmetered | Durable daily budget; unmetered calls refused |
+| 4322e6d | No `ReadHeaderTimeout`; request path logged unescaped; malformed tool arguments executed with empty input; audit chain silently restarted on a read error; Binance parse errors became zero prices | Fixed, with tests where practical |
+| c49cea5 | Third-party credentials in imported strategy files | Redacted in the working tree |
+
+### 6.3 gosec triage (remaining 129 findings)
+
+| Rule | Count | Assessment |
+|---|---|---|
+| G104 unchecked errors | 95 | Reviewed. Deferred `Close`/`Rollback`, best-effort JSON responses to clients, WebSocket deadline setters, alert bookkeeping and interactive setup parsing. None affects accounting, authorization or execution. Cases that did were fixed (§6.2). |
+| G101 hardcoded credentials | 7 | False positive: environment-variable *names* in the provider registry. |
+| G304, G703 file paths from variables | 11 | Operator-supplied paths (config, vault, backup destination, token file); static serving is confined and tested (`static.go`: dotfiles and `filepath.Rel` check). Not reachable from the network or the model. |
+| G404 math/rand | 5 | Deterministic simulation seeds (synthetic quotes, what-if, optimizer); not security-relevant. |
+| G115 integer conversion | 3 | Checked: Units formatting, dataset hashing, disk-free statistics; no overflow path with valid inputs. |
+| G204 subprocess with variable | 3 | MCP servers, plugin bridge and MT5 bridge launched from operator configuration by design; the plugin bridge is not reachable from `serve`. |
+| G118, G202, G301, G306, G706 | 5 | Shutdown deliberately uses a fresh context; SQL builds placeholders only; `config/` 0755 and evaluation reports 0644 contain no secrets; the remaining log-injection report is a taint-analysis false positive (path is `%q`-quoted and Go rejects control characters in methods). |
+
+### 6.4 Residual risks added in revision 2
+
+| ID | Risk | Recommendation |
+|---|---|---|
+| R-9 | Third-party credentials (an Alpha Vantage key, four webhook signal tokens) remain in git history (commits 9a081be0, 8e86e478). | Owner decision: rewrite history before any public release, and tell the upstream authors. |
+| R-10 | External MCP tools cannot be proven read-only by name or annotation. | Use provider-side read-only credentials and approve each allowlisted tool. |
+| R-11 | The operator token has no expiry or rotation API; it sits in sessionStorage, readable by script in the page. | The strict CSP lowers the XSS risk; add scoped, expiring tokens before any exposure beyond localhost (R-4). |
+| R-12 | `gorilla/websocket` is pinned to an untagged upstream commit (the fix for GO-2026-6278) until a release exists. | Move to the first tagged release that contains it. |
+| R-13 | govulncheck evaluates the standard library of the Go version it runs with (1.26.11); the project and image use the same version. | Keep CI on `go-version-file: go.mod`. |
+| R-14 | 244 strategy-library files do not match the sha256 recorded in `_manifest.json`. | Re-fetch from the recorded commits before relying on provenance; never execute library code outside a sandbox. |
+
+### 6.5 Revision 2 verdict
+
+The confirmed P1 findings of the independent review are fixed with regression tests, and the pinned scanners report no unresolved known vulnerability in the Go code, the container image or the JavaScript dependencies. Open items: R-1, R-4 to R-7, R-9 to R-14. This is the developer's assessment and needs independent re-review. It does not approve public deployment.
