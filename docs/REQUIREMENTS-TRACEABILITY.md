@@ -1,6 +1,6 @@
 # RD-002 v1.5 requirements traceability
 
-**Requirements:** `docs/ATUM_IMPLEMENTATION_REQUIREMENTS_v1.5.md` (ATUM-RD-002 revision 1.5, 2026-11-27) · **Code:** branch `claude/pr4-remediation` · **Date:** 2026-11-28.
+**Requirements:** `docs/ATUM_IMPLEMENTATION_REQUIREMENTS_v1.5.md` (ATUM-RD-002 revision 1.5, 2026-11-27) · **Code:** branch `claude/pr4-remediation` (second remediation round) · **Date:** 2026-11-28.
 
 **Granularity.** One row per RD-002 section or subsection (about 80 requirement groups). Many subsections contain several requirements; a row is PASS only if every requirement in it that applies to the current deployment passes. References name files and functions rather than line numbers, because line numbers move with every commit.
 
@@ -30,7 +30,7 @@ Nothing in RD-002 was changed to make this table look better.
 | Req | Description | Implementation | Tests / evidence | Status | Remaining |
 |---|---|---|---|---|---|
 | §5 | Default-deny allowlist, timeouts, untrusted labels, both transports | `internal/mcp/client.go`, `internal/mcp/http.go` | `internal/mcp/client_test.go`, `http_test.go:TestFiveServerComposition` | PASS (offline) | Real servers not connected (owner tool names and credentials needed) |
-| §5 | Read-only guarantee for external tools | name allowlist plus execution-name block | A11 in AUDIT-FINDINGS.json | PARTIAL | Read-only cannot be proven by names; requires provider-side read-only credentials |
+| §5 | Read-only guarantee for external tools | `attest_read_only` gate and allowlist (`internal/api/server.go` `mcpServerAllowed`); per-call audit (`mcp.ClientManager.SetAudit`); capability `CapExternal` with per-tool experiment approval (`internal/agent/scope.go`) | `TestMCPServerRequiresAttestationAndAllowlist`, `TestExternalCallsAudited`, `TestUnclassifiedAndExternalToolsFailClosed` | PARTIAL | Read-only rests on the operator's attestation of provider-side read-only credentials; ATUM cannot verify an external server |
 | §5 | Secrets not passed to MCP servers; cancellation; bounds | minimal env, caller context, 64 KiB args, 4 concurrent HTTP calls | `TestStdioServerDoesNotInheritSecrets`, `TestStdioCallHonorsCancellation`, `TestOversizedArgumentsRejected` | PASS | — |
 
 ## Section 6: inference providers
@@ -40,7 +40,7 @@ Nothing in RD-002 was changed to make this table look better.
 | §6.1 | Registry; Chat Completions, Responses, Anthropic, Gemini | `internal/provider/provider.go`, `internal/agent/agent.go`, `responses.go` | `internal/provider/provider_test.go`, `internal/agent/*_test.go` | PASS (fixtures) | No live provider run (credentials) |
 | §6.2 | OpenCode concrete test case | `opencode` builtin in `internal/provider/provider.go` | provider tests with recorded requests | PARTIAL | Live OpenCode round trip BLOCKED (credentials) |
 | §6.3 | Subscription or native clients (optional) | none | — | NOT RUN | Optional; policy-gated |
-| §6.4 | Cost controls and model selection | `internal/budget`, `internal/experiment/meter.go`, `internal/budget/daily.go`, prices in provider config | `TestTokenBudgetNeverOvershoots`, `TestCostCapReservesUpperBoundBeforeEachRequest`, `TestInvalidPricingRejected`, `TestUsageKnownVsMissingAllProtocols`, `TestSubAgentCallsAreBudgeted` | PASS (fixtures) | Per-experiment model selection not built (model is process-wide); billing semantics verified only against protocol fixtures |
+| §6.4 | Cost controls and model selection | `internal/budget` (`All`, `DailyMeter`), `internal/agent/metered.go`, `internal/experiment/meter.go`; global daily tokens and USD, per-experiment tokens and USD, sub-agent daily budget | `TestTokenBudgetNeverOvershoots`, `TestCostCapReservesUpperBoundBeforeEachRequest`, `TestUsageKnownVsMissingAllProtocols`, `TestNoUnmeteredProviderPath`, `TestGlobalMeterChargesChatAndExperiments`, `TestCancelledRequestChargedInFull`, `internal/budget/budget_test.go` | PASS (fixtures; application-enforced) | Per-experiment model selection not built; only a provider-side spend limit is an external billing guarantee |
 
 ## Section 7: autonomous runtime
 
@@ -54,7 +54,7 @@ Nothing in RD-002 was changed to make this table look better.
 
 | Req | Description | Implementation | Tests / evidence | Status | Remaining |
 |---|---|---|---|---|---|
-| §8 bullet 1 | Authorization at the kernel boundary, atomically before mutation; fail closed | `execution.Gateway.Place` (serialized, single quote snapshot), `agent.applyScope` | `internal/execution/*_test.go`, `TestScopeBlocksCrossAccountAccess`, `TestGatewayFillUsesAuthorizedQuote` | PASS | — |
+| §8 bullet 1 | Authorization at the kernel boundary, atomically before mutation; fail closed | `execution.Gateway.evaluate` (the single risk evaluation for `Preview` and `Place`), capability authorization (`agent.authorize`), run fencing (`Scope.Authorize`) | `TestRiskCheckMatchesExecution`, `TestPreviewAndPlaceAgree`, `TestStaleRunCannotTrade`, `TestUnclassifiedAndExternalToolsFailClosed`, `TestScopeBlocksCrossAccountAccess`, `TestGatewayFillUsesAuthorizedQuote` | PASS | — |
 | §8 bullet 2 | Exact fixed-point ledger, idempotency, transactions | `internal/ledger` (Units 1e-8, append-only ledger, migration v2) | `internal/ledger/ledger_test.go` (conservation, concurrency, restart, `TestIdempotencyConflictRejected`) | PARTIAL | Long/short, multi-currency conversion and partial fills are not implemented (spot long-only); property or fuzz tests not added |
 | §8 bullet 3 | Shared execution model; label unsupported features | MARKET only; buys at ask, sells at bid, proportional fee | `TestUnenforcedStopLossRejected`, gateway tests | PARTIAL | Stop/limit orders, margin, leverage, financing and slippage beyond the spread are unsupported and are now rejected or labeled |
 | §8 bullet 4 | Model-independent risk policy, daily loss, stale-data rejection | `internal/risk/engine.go`; `Gateway.dailyPnL`, `validQuote` | `TestDailyLossLimitFromRealized`, `TestDailyLossLimitFromUnrealized`, `TestDailyLossUnavailableFailsClosed`, `TestInvalidQuotesRejected` | PARTIAL | Correlated and currency exposure, drawdown halt and per-cycle activity limits not built |
@@ -65,7 +65,7 @@ Nothing in RD-002 was changed to make this table look better.
 
 | Req | Description | Implementation | Tests / evidence | Status | Remaining |
 |---|---|---|---|---|---|
-| §9 | Strategy library and scientific arena | `internal/research/evaluate.go` (train/validation/held-out, no-trade and buy-and-hold baselines); `strategy-library/` collected only | `internal/research/evaluate_test.go`; library inventory in FULL-REPOSITORY-AUDIT.md §6 | PARTIAL | No walk-forward, no multiple-testing control, Sharpe per bar; 4,407 collected files, 0 executable by ATUM |
+| §9 | Strategy library and scientific arena | `internal/research` (windows, baselines, Holm-Bonferroni selection, anchored and rolling walk-forward, annualized and benchmark-relative metrics, cost sensitivity, causality check, manifest); `strategy-library/INTEGRITY.json` | `internal/research/*_test.go`; HISTORICAL-RESEARCH-VALIDATION.md | PARTIAL | No approved real dataset; 4,403 library files verified against upstream, 0 executable |
 | §10.1 | Dockerfile, Compose, `.env.example` | `Dockerfile` (digest-pinned, distroless debian13, nonroot), `compose.yaml` | `scripts/smoke-offline.sh` PASS | PASS (amd64) | — |
 | §10.2 | `.env.example` interface | `.env.example` | smoke | PASS | — |
 | §10.3 | Setup experience and verification | `atum doctor`, DEPLOYMENT.md | smoke (doctor step) | PASS | — |
@@ -81,7 +81,7 @@ Nothing in RD-002 was changed to make this table look better.
 | §12 G3 | Data and MCP | — | see §4, §5 | PARTIAL | cTrader BLOCKED |
 | §12 G4 | Model registry | — | see §6 | PASS (fixtures) | Live providers BLOCKED |
 | §12 G5 | Autonomous runtime | — | see §7 | PARTIAL | Ten sessions, memory isolation |
-| §12 G6 | Evaluation and arena | — | see §9 | PARTIAL | Walk-forward, corpus validation |
+| §12 G6 | Evaluation and arena | — | see §9 | PARTIAL | Approved dataset; corpus runtime (licence) |
 | §12 G6A–G6D | Quantitative workbench | none | — | BLOCKED | PineTS AGPL licence decision |
 | §12 G7 | Release candidate | — | — | NOT RUN | Soak test, release artifacts |
 | §13 | Final deliverables and stopping conditions | this document set | — | PARTIAL | — |
@@ -136,11 +136,11 @@ Nothing in RD-002 was changed to make this table look better.
 
 ## Outstanding owner decisions and credentials
 
-1. Accept or veto the Go toolchain change (1.25 to 1.26.11) made to clear security advisories.
+1. ~~Go toolchain~~: Go 1.26.11 approved by the owner.
 2. cTrader read-only credentials (§4.1).
 3. One model provider key with a spend limit for the first real-model run (§6, §20).
 4. MCP server tool names for `allow_tools`, ideally with read-only credentials (§5).
 5. PineTS AGPL licensing (§15).
 6. News and economic data source (§20.6).
-7. Whether to rewrite git history to purge third-party credentials found in the imported strategy library.
+7. Authorization to notify upstream authors and rewrite git history for the third-party credentials (R07; SECURITY-AUDIT.md §7.3).
 8. Physical ThothOS ARM64 access for device validation.

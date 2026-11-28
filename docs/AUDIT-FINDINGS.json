@@ -1,7 +1,7 @@
 {
  "schema": "atum-audit-findings/1",
  "base": "e7d9a910f4ca9bd7b30aebcffe80de566ac2e130",
- "head": "d247674a57dde7ed71f0d68c85957c985aa9a215",
+ "head": "b500600b565cdbf7ae592a21a99e7df605cf1b33",
  "severity_scale": {
   "P0": "real-money or credential exposure, or corrupted accounting in normal use",
   "P1": "breaks a safety, accounting, authorization or research-validity guarantee",
@@ -563,7 +563,7 @@
   {
    "id": "N12",
    "severity": "P1 (third parties)",
-   "status": "PARTIAL",
+   "status": "OPEN (see R07)",
    "title": "Third-party credentials committed in imported strategies",
    "files": [
     "strategy-library/pine/strategy/theonetrade_pynecore-strategies/super_8_30m_btc_zFPZofwt.pine",
@@ -583,17 +583,22 @@
   {
    "id": "N13",
    "severity": "P2",
-   "status": "OPEN",
-   "title": "Strategy library provenance hashes do not match 244 files",
+   "status": "FIXED (see R06)",
+   "title": "Strategy library provenance hashes did not match 244 files",
    "files": [
-    "strategy-library/_manifest.json"
+    "strategy-library/_manifest.json",
+    "strategy-library/INTEGRITY.json"
    ],
-   "root_cause": "Unknown; same size, different content (possibly normalization after download).",
-   "remediation": "None yet.",
-   "regression_tests": [],
-   "commits": [],
-   "evidence": "sha256 recomputation in this audit",
-   "residual": "Re-fetch from the recorded upstream commits and compare before relying on provenance."
+   "root_cause": "The importer hashed line-ending-normalized content (235) or used an unidentified normalization (9) while storing the original bytes.",
+   "remediation": "Every file compared with upstream at its recorded commit: 4,403 of 4,405 identical; manifest kept unchanged; evidence in INTEGRITY.json.",
+   "regression_tests": [
+    "internal/research/library_guard_test.go:TestStrategyLibraryIsNeverExecuted"
+   ],
+   "commits": [
+    "1fd7600"
+   ],
+   "evidence": "upstream byte comparison of all 4,405 entries",
+   "residual": ""
   },
   {
    "id": "N14",
@@ -633,6 +638,265 @@
     "3217c93"
    ],
    "evidence": "staticcheck clean",
+   "residual": ""
+  },
+  {
+   "id": "R01",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Unclassified tools allowed by default",
+   "files": [
+    "internal/agent/scope.go",
+    "internal/agent/tools.go"
+   ],
+   "root_cause": "applyScope returned unknown tool names unchanged (treated as read-only) and Execute forwarded any unknown name to the MCP bridge.",
+   "remediation": "Capability-based authorization: every built-in tool has one capability; external tools only by exact bridge registration; anything else denied and never forwarded; experiments are offered and may call only permitted tools; external tools need experiments.allowed_external_tools.",
+   "regression_tests": [
+    "internal/agent/capability_test.go:TestEveryDefinedToolIsClassified",
+    "TestUnclassifiedAndExternalToolsFailClosed"
+   ],
+   "commits": [
+    "4c81212"
+   ],
+   "evidence": "tests pass under -race",
+   "residual": ""
+  },
+  {
+   "id": "R02",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "risk_check and the execution gateway used different risk inputs",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/agent/tools.go",
+    "internal/risk/engine.go",
+    "internal/ledger/venue.go",
+    "internal/adapter/simulation/simulation.go"
+   ],
+   "root_cause": "risk_check built its own portfolio state without daily PnL; the gateway had its own evaluation.",
+   "remediation": "Gateway.evaluate is the single evaluation; Place runs it under the lock and fills at its quote; Preview runs it without submitting; risk_check uses Preview and labels results preliminary. Added aggregate per-symbol position limit and fee-inclusive cash check; idempotent retries replay before evaluation.",
+   "regression_tests": [
+    "internal/agent/riskcheck_test.go:TestRiskCheckMatchesExecution",
+    "internal/execution/remediation_test.go:TestPreviewAndPlaceAgree",
+    "TestFeeCountedAgainstCash",
+    "TestPreviewRejectsNonFiniteAndUnsupported",
+    "internal/ledger/ledger_test.go:TestGatewayIdempotentRetryAndConflict"
+   ],
+   "commits": [
+    "fad4d8b"
+   ],
+   "evidence": "TestRiskCheckMatchesExecution fails on d3a1d69 (risk_check allowed:true, execution rejected) and passes after",
+   "residual": "A preview is never a guarantee: state and quotes can change before place_order."
+  },
+  {
+   "id": "R03",
+   "severity": "P1",
+   "status": "FIXED (application-enforced; not a billing guarantee)",
+   "title": "Inference paths without a budget",
+   "files": [
+    "internal/agent/metered.go",
+    "internal/budget/budget.go",
+    "internal/budget/daily.go",
+    "cmd/atum/main.go",
+    "internal/config/config.go"
+   ],
+   "root_cause": "Dashboard chat requests were unmetered (the meter came only from experiment contexts).",
+   "remediation": "Every provider request reserves its bound in all applicable budgets at once: experiment (when present) and a durable global daily budget (tokens, optional USD at configured prices); sub-agents also use their own daily budget; no meter means refusal; serve refuses to start without the global meter; cancelled requests charged in full; recovery charges outstanding reservations once.",
+   "regression_tests": [
+    "internal/agent/budget_test.go:TestNoUnmeteredProviderPath",
+    "TestGlobalMeterChargesChatAndExperiments",
+    "TestCancelledRequestChargedInFull",
+    "internal/budget/budget_test.go (4 tests: concurrency, USD cap, combined rollback, recovery and above-bound)"
+   ],
+   "commits": [
+    "982ce2b",
+    "b500600"
+   ],
+   "evidence": "tests pass under -race; 10 repetitions of concurrency tests",
+   "residual": "Limits are enforced by ATUM from request bounds and reported usage. Only a provider-side spend limit is an external billing guarantee. The TypeScript plugin runtime has its own unmetered LLM clients; it is not launched by ATUM and must stay disabled."
+  },
+  {
+   "id": "R04",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Lifecycle fencing limited to experiment database writes",
+   "files": [
+    "internal/experiment/experiment.go",
+    "internal/experiment/meter.go",
+    "internal/agent/scope.go",
+    "internal/execution/gateway.go"
+   ],
+   "root_cause": "A worker that ignored cancellation could still call place_order; settlement could release a reservation that was no longer held.",
+   "remediation": "Every experiment order re-checks the run generation and status in the database before execution; settlement refuses to release an unheld reservation; order retries replay the original fill (also after restart); conflicting reuse rejected.",
+   "regression_tests": [
+    "internal/agent/capability_test.go:TestStaleRunCannotTrade",
+    "internal/experiment/remediation_test.go:TestAuthorizeRunFencesOrders",
+    "TestNoDoubleChargeOrNegativeReservation",
+    "TestRapidLifecycleTransitions",
+    "scripts/soak-offline.sh (restart semantics)"
+   ],
+   "commits": [
+    "4c81212",
+    "fad4d8b"
+   ],
+   "evidence": "tests pass; repeated 10x under -race",
+   "residual": "Experiments cannot be deleted (no endpoint), so deletion races do not exist."
+  },
+  {
+   "id": "R05",
+   "severity": "P1",
+   "status": "PARTIAL (as far as possible without credentials)",
+   "title": "External MCP safety",
+   "files": [
+    "internal/mcp/client.go",
+    "internal/api/server.go",
+    "internal/config/config.go",
+    "docs/MCP-INTEGRATION.md"
+   ],
+   "root_cause": "Read-only behaviour of an external server cannot be established from names or annotations.",
+   "remediation": "Servers connect only with attest_read_only (operator statement of provider-side read-only credentials) and an allowlist; per-call audit records; experiment approval per exact tool; minimal environment, cancellation, argument and concurrency limits kept.",
+   "regression_tests": [
+    "internal/api/mcpgate_test.go:TestMCPServerRequiresAttestationAndAllowlist",
+    "internal/mcp/client_test.go:TestExternalCallsAudited"
+   ],
+   "commits": [
+    "bbe5ecf"
+   ],
+   "evidence": "tests pass",
+   "residual": "The attestation is the operator's statement; ATUM cannot verify it."
+  },
+  {
+   "id": "R06",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Strategy library integrity",
+   "files": [
+    "strategy-library/INTEGRITY.json",
+    "strategy-library/README.md"
+   ],
+   "root_cause": "See N13.",
+   "remediation": "Upstream comparison of all files; quarantine of 4 files; separate counts (collected 4,405, verified 4,403, compatible 0, executable 0, validated 0).",
+   "regression_tests": [
+    "internal/research/library_guard_test.go:TestStrategyLibraryIsNeverExecuted"
+   ],
+   "commits": [
+    "1fd7600"
+   ],
+   "evidence": "upstream byte comparison",
+   "residual": ""
+  },
+  {
+   "id": "R07",
+   "severity": "P1 (third parties)",
+   "status": "OPEN (owner authorization required)",
+   "title": "Third-party credentials in git history",
+   "files": [
+    "git history: 9a081be0, 8e86e478"
+   ],
+   "root_cause": "Imported strategy files contained an Alpha Vantage key and four webhook signal tokens.",
+   "remediation": "Working tree clean (gitleaks dir: no leaks). History cleanup and revocation plan documented in SECURITY-AUDIT.md section 7; credentials never tested, used or transmitted.",
+   "regression_tests": [
+    "gitleaks v8.28.0 dir and git"
+   ],
+   "commits": [
+    "c49cea5"
+   ],
+   "evidence": "gitleaks git: same 6 findings (5 third-party, 1 dummy test token)",
+   "residual": "Needs owner authorization for a history rewrite and notification of the upstream authors."
+  },
+  {
+   "id": "N16",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Sharpe ratio per bar, unannualized; no multiple-testing control; no walk-forward",
+   "files": [
+    "internal/research/evaluate.go",
+    "internal/research/science.go"
+   ],
+   "root_cause": "Evaluation compared raw per-bar Sharpe and picked the best validation return without correcting for the number of trials.",
+   "remediation": "Annualized metrics, Holm-Bonferroni selection, anchored and rolling walk-forward, cost sensitivity, manifest.",
+   "regression_tests": [
+    "internal/research/science_test.go (5 tests)"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "tests pass",
+   "residual": ""
+  },
+  {
+   "id": "N17",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Floating-point noise produced absurd significance",
+   "files": [
+    "internal/research/science.go"
+   ],
+   "root_cause": "A riskless equity curve had a standard deviation around 1e-15, giving t around 4e13.",
+   "remediation": "Variance below numerical precision yields no test statistic.",
+   "regression_tests": [
+    "TestAnnualization"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "test found the defect",
+   "residual": ""
+  },
+  {
+   "id": "N18",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Strategies could read future bars through slice capacity",
+   "files": [
+    "internal/backtest/engine.go"
+   ],
+   "root_cause": "The engine passed candles[:i+1], whose capacity exposes later bars.",
+   "remediation": "candles[:i+1:i+1]; CheckCausality detects strategies whose signals depend on the future.",
+   "regression_tests": [
+    "internal/research/science_test.go:TestLookAheadDetectedAndBlocked"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "the cheating strategy traded with the old slice expression and does not now",
+   "residual": ""
+  },
+  {
+   "id": "N19",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Retries of filled orders were re-evaluated against their own fill",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/ledger/store.go",
+    "internal/ledger/venue.go"
+   ],
+   "root_cause": "Found by an existing test after R02 added aggregate exposure.",
+   "remediation": "Replay before evaluation via OrderLookup.",
+   "regression_tests": [
+    "TestGatewayIdempotentRetryAndConflict",
+    "TestVenueIsolationAndGateway"
+   ],
+   "commits": [
+    "fad4d8b"
+   ],
+   "evidence": "tests pass",
+   "residual": ""
+  },
+  {
+   "id": "N20",
+   "severity": "P3",
+   "status": "FIXED",
+   "title": "CI job count misreported",
+   "files": [
+    "docs/FULL-REPOSITORY-AUDIT.md"
+   ],
+   "root_cause": "The PR showed 6 checks: 5 GitHub Actions jobs (go, go-security, arm64-build, bun, docker) and the external GitGuardian app; the previous report called them six CI jobs.",
+   "remediation": "Corrected in the reports.",
+   "regression_tests": [],
+   "commits": [],
+   "evidence": "gh api jobs and check-runs for run 46196680350",
    "residual": ""
   }
  ]

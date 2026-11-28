@@ -121,3 +121,61 @@ Details: REPOSITORY-AUDIT.md.
 ### 6.5 Revision 2 verdict
 
 The confirmed P1 findings of the independent review are fixed with regression tests, and the pinned scanners report no unresolved known vulnerability in the Go code, the container image or the JavaScript dependencies. Open items: R-1, R-4 to R-7, R-9 to R-14. This is the developer's assessment and needs independent re-review. It does not approve public deployment.
+
+## 7. Revision 3: second review round (R01–R07), 2026-11-28
+
+### 7.1 Changes
+
+| Finding | Change | Commit |
+|---|---|---|
+| R01 | Capability-based, fail-closed tool authorization. Unknown names are denied and never forwarded to MCP; external tools are recognized only by exact registration; experiments need per-tool approval | 4c81212 |
+| R02 | One risk evaluation for preview and execution; aggregate symbol exposure; fee-inclusive cash; idempotent replay before evaluation | fad4d8b |
+| R03 | Global durable daily model budget (tokens, optional USD) on every inference path, combined with per-experiment and sub-agent budgets; unmetered requests refused; serve refuses to start without the global meter | 982ce2b, b500600 |
+| R04 | Orders from a stale or stopped run refused (generation checked in the database before each order); no negative or double settlement | 4c81212 |
+| R05 | MCP servers connect only with `attest_read_only` and an allowlist; per-call audit records without content | bbe5ecf |
+| R06 | Strategy library verified against upstream; 4 files quarantined; never executed (guard test) | 1fd7600 |
+| N18 | Strategies could read future bars through slice capacity; the engine now uses full slice expressions | 83f57e9 |
+
+### 7.2 Scanner results at the final head of this round
+
+Same pinned tools as §6.1.
+- govulncheck: no vulnerabilities.
+- staticcheck: clean.
+- gosec: 130 findings, the same classes as §6.3; the one new G104 was fixed in b500600.
+- gitleaks `dir`: no leaks.
+- Trivy `fs` and `image`: 0.
+- hadolint: clean.
+- Compose config: valid.
+- SBOM (CycloneDX): 25 components.
+- `bun audit` (web, cli, plugins/runtime): 0.
+
+### 7.3 Historical credential exposure (R07, open)
+
+**Status:** the working tree contains no exposed credentials (gitleaks `dir`: no leaks found). The git history scan still reports the same 6 findings:
+
+| Commit | File | Kind | Owner of the secret |
+|---|---|---|---|
+| 9a081be0 | `strategy-library/pine/strategy/theonetrade_pynecore-strategies/super_8_30m_btc_zFPZofwt.pine` (4 occurrences) | webhook signal token of a third-party trading-bot service | upstream author of `theonetrade/pynecore-strategies` |
+| 8e86e478 | `strategy-library/python/backtrader/EHubert_PythonBacktesting/PullAndPlot.py` | Alpha Vantage API key | upstream author of `EHubert/PythonBacktesting` |
+| e256d974 | `internal/api/auth_test.go` | fixed dummy test token, not a credential | — (marked `gitleaks:allow` since) |
+
+The values are not reproduced anywhere in this repository's documents. They were never tested, used or transmitted.
+
+These credentials belong to third parties and were already public in their upstream repositories. ATUM cannot revoke them. The exposure that ATUM adds is redistribution.
+
+**Plan. Each step needs owner authorization; none has been executed.**
+1. **Notify the upstream authors**, via a private channel such as a GitHub security advisory or email, not a public issue. Name the files and commits, without values, and ask them to revoke and rotate.
+2. **Decide on a history rewrite** of this repository (GitHub and Gitea), using `git filter-repo --replace-text` with an expressions file kept outside the repository:
+   - It changes every later commit SHA, so open PRs, including PR #4, need rebasing or re-creation.
+   - All clones must be re-cloned.
+   - GitHub may keep cached views of old commits until support purges them.
+3. **Alternative, if no rewrite:** treat the history as containing public third-party secrets, and keep the repository private until the upstream authors confirm revocation.
+4. **Verify** with `gitleaks git` that the history is clean (only the allowed test constant remains), and record the result in TEST-EVIDENCE.md.
+
+### 7.4 Residual risks (revision 3)
+
+- **R-1** (Gitea runner holds the Docker socket), **R-4 and R-11** (single token, no expiry), **R-5**, **R-6** and **R-7** remain.
+- **R-9 / R-14** are now R07 (open) and R06 (resolved).
+- **R-10** is reduced by the attestation gate and audit records, but still relies on the operator's attestation.
+- **New R-15:** the TypeScript plugin runtime contains its own LLM clients without ATUM's budgets. It is not launched by ATUM and must stay disabled unless metered.
+- **New R-16:** budgets are enforced by ATUM from request bounds and reported usage. Only a provider-side spend limit is an external billing guarantee; set one for every key.

@@ -1,24 +1,23 @@
 # ATUM release readiness
 
-**Date:** 2026-11-28 · **Branch:** `claude/pr4-remediation` (base `e7d9a910`) · **Assessed by:** Claude Code, the developer of the changes. This is a self-assessment. It is not independent approval.
+**Date:** 2026-11-28 (second remediation round) · **Branch:** `claude/pr4-remediation` · **Assessed by:** Claude Code, the developer of the changes. This is a self-assessment, not independent approval.
 
 The six gates below are separate. Passing one says nothing about the others, and no gate covers profitability or trading skill.
 
-| # | Gate | Result | Basis |
-|---|---|---|---|
-| 1 | Offline development readiness | **PASS** | Go race suite (645 tests, 33 packages), dashboard build, CLI 47/47, plugin runtime 158/158, Docker offline smoke, headless-browser check: all exit 0 on this branch. See TEST-EVIDENCE.md. |
-| 2 | Offline fictional research foundation | **PASS (offline, with documented limits)** | Hard per-request budgets, enforced experiment scope, generation fencing, fail-closed persistence, single-quote authorization, daily-loss enforcement and provenance labels, each with regression tests. Limits: spot-like long-only accounting, no protective orders, no per-experiment memory namespace, single-operator auth. |
-| 3 | Historical research readiness | **NOT READY** | The loader now pages, validates and reports gaps, and the evaluator separates train, validation and held-out windows with no-trade and buy-and-hold baselines. Missing: walk-forward evaluation, multiple-testing control, annualized and benchmark-relative metrics (Sharpe is per bar), and dataset manifests stored with each report. The Binance and Bybit range endpoints are not yet exercised against the live APIs. |
-| 4 | Real-model fictional-account research readiness | **BLOCKED (owner)** | No real model has been run (requires a provider key with a spend limit and your authorization). The budget meter is enforced and tested with recorded protocol fixtures, not real billing. |
-| 5 | ARM64 deployment readiness | **PARTIAL** | linux/arm64 cross-build and vet pass; the arm64 image builds and serves health and auth under QEMU emulation. Not run on physical ThothOS hardware: performance, storage and thermal behaviour are unknown. |
-| 6 | Public-network deployment readiness | **NOT READY** | Single shared bearer token without expiry or rotation API; no TLS termination in the stack; no rate limiting; no multi-user authorization. Keep ATUM on localhost or a trusted LAN. |
+| # | Gate | Result | Basis | What it still needs |
+|---|---|---|---|---|
+| 1 | Offline development readiness | **PASS** | Go race suite, repeated concurrency runs, CLI 47/47, plugins 158/158, dashboard build, headless browser, Docker smoke, 45-minute soak with restart and restore, scanners clean (TEST-EVIDENCE.md) | — |
+| 2 | Offline fictional research foundation | **PASS (offline, documented limits)** | Fail-closed tool capabilities, one authoritative risk evaluation, budgets on every inference path, run fencing up to order placement, durable accounting, provenance labels | Limits: spot long-only, market orders only, no protective orders, single operator token |
+| 3 | Historical research readiness | **NOT READY: infrastructure complete, no approved data** | Walk-forward (anchored and rolling), Holm-Bonferroni selection, annualized and benchmark-relative metrics, cost sensitivity, causality checks, dataset manifests (HISTORICAL-RESEARCH-VALIDATION.md) | An owner-approved historical dataset; autocorrelation-robust significance; regime analysis; live range endpoints tested |
+| 4 | Real-model fictional-account research | **BLOCKED (owner)** | Budgets (per request, per experiment, global daily, sub-agent) tested with protocol fixtures | A provider key with a provider-side spend limit and your authorization to spend |
+| 5 | ARM64 deployment | **PARTIAL** | linux/arm64 cross-build and vet; arm64 image builds and serves under QEMU emulation; arm64 CI job | Physical ThothOS hardware (not run) |
+| 6 | Public-network deployment | **NOT READY** | — | Scoped, expiring tokens; TLS; rate limiting; history cleanup of third-party secrets (R07) |
 
-## Conditions that must hold before any gate is reconsidered
+## Unresolved findings
 
-- An independent reviewer re-runs the evidence (TEST-EVIDENCE.md lists the commands).
-- The Go toolchain change (1.25 to 1.26.11) is accepted by the owner, or reverted together with the dependency upgrades it enables (see SECURITY-AUDIT.md).
-- No real-money execution path is added. The gateway refuses non-virtual venues and this remains the only order path.
+- **R07 / N12 (open):** third-party credentials in git history. Your authorization is needed for notification and a history rewrite.
+- **A11 / R05 (partial):** external MCP read-only behaviour rests on your attestation.
 
 ## Recommendation
 
-**GO FOR INDEPENDENT RE-REVIEW** of the remediation branch. This is not a go for merge, release, public deployment or real-model research.
+**GO FOR INDEPENDENT RE-REVIEW** of the remediation. This is not a go for merge, release, public deployment or real-model research.
