@@ -136,14 +136,26 @@ func (a *Adapter) GetPrice(ctx context.Context, symbol string) (*adapter.Price, 
 }
 
 func (a *Adapter) GetCandles(ctx context.Context, symbol, timeframe string, limit int) ([]adapter.Candle, error) {
-	sym := toBinanceSymbol(symbol)
-
-	params := url.Values{
-		"symbol":   {sym},
+	return a.klines(ctx, url.Values{
+		"symbol":   {toBinanceSymbol(symbol)},
 		"interval": {timeframe},
 		"limit":    {strconv.Itoa(limit)},
-	}
+	})
+}
 
+// GetCandlesRange returns up to limit klines with open time in [start, end],
+// oldest first (Binance startTime/endTime).
+func (a *Adapter) GetCandlesRange(ctx context.Context, symbol, timeframe string, start, end time.Time, limit int) ([]adapter.Candle, error) {
+	return a.klines(ctx, url.Values{
+		"symbol":    {toBinanceSymbol(symbol)},
+		"interval":  {timeframe},
+		"startTime": {strconv.FormatInt(start.UnixMilli(), 10)},
+		"endTime":   {strconv.FormatInt(end.UnixMilli(), 10)},
+		"limit":     {strconv.Itoa(limit)},
+	})
+}
+
+func (a *Adapter) klines(ctx context.Context, params url.Values) ([]adapter.Candle, error) {
 	resp, err := a.publicGet(ctx, "/api/v3/klines", params)
 	if err != nil {
 		return nil, fmt.Errorf("get candles: %w", err)

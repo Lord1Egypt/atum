@@ -165,7 +165,8 @@ func TestManager_CustomExpressionAlert(t *testing.T) {
 	defer db.Close()
 
 	// Create candle_cache table for expression evaluation
-	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS candle_cache (
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS candle_cache_v2 (
+		source TEXT NOT NULL DEFAULT 'test',
 		symbol TEXT NOT NULL,
 		timeframe TEXT NOT NULL,
 		timestamp INTEGER NOT NULL,
@@ -185,7 +186,7 @@ func TestManager_CustomExpressionAlert(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		price := 100.0 - float64(i)*1.5
 		ts := now - int64((50-i)*3600)
-		db.Exec(`INSERT INTO candle_cache (symbol, timeframe, timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		db.Exec(`INSERT INTO candle_cache_v2 (symbol, timeframe, timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			"BTC/USDT", "1h", ts, price+1, price+2, price-1, price, 1000)
 	}
 

@@ -246,8 +246,13 @@ func (m *Manager) checkCustomAlert(a Alert, e engine.Event) (bool, string) {
 
 func (m *Manager) loadCachedCandles(symbol, timeframe string, limit int) []adapter.Candle {
 	rows, err := m.db.Query(
-		`SELECT timestamp, open, high, low, close, volume FROM candle_cache WHERE symbol = ? AND timeframe = ? ORDER BY timestamp DESC LIMIT ?`,
-		symbol, timeframe, limit,
+		// Bars come from the single source with the newest bar, so series
+		// from different venues are never mixed.
+		`SELECT timestamp, open, high, low, close, volume FROM candle_cache_v2
+		 WHERE symbol = ? AND timeframe = ? AND source = (
+			SELECT source FROM candle_cache_v2 WHERE symbol = ? AND timeframe = ? ORDER BY timestamp DESC LIMIT 1)
+		 ORDER BY timestamp DESC LIMIT ?`,
+		symbol, timeframe, symbol, timeframe, limit,
 	)
 	if err != nil {
 		return nil
