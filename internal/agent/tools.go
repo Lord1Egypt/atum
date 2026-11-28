@@ -368,6 +368,7 @@ func (tr *ToolRegistry) execGetPrice(ctx context.Context, call ToolCall) ToolRes
 	if err != nil {
 		return ToolResult{ID: call.ID, Content: fmt.Sprintf("failed to get price: %v", err), IsError: true}
 	}
+	adapter.Label(price, adp.Name())
 	data, _ := json.Marshal(price)
 	return ToolResult{ID: call.ID, Content: string(data)}
 }

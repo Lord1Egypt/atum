@@ -122,7 +122,8 @@ func (s *SimAdapter) GetPrice(ctx context.Context, symbol string) (*adapter.Pric
 	if !ok {
 		return nil, fmt.Errorf("%w for %s", ErrNoQuote, symbol)
 	}
-	return &adapter.Price{Symbol: symbol, Bid: q.bid, Ask: q.ask, Last: (q.bid + q.ask) / 2, Timestamp: q.at}, nil
+	return &adapter.Price{Symbol: symbol, Bid: q.bid, Ask: q.ask, Last: (q.bid + q.ask) / 2, Timestamp: q.at,
+		Provenance: adapter.ProvenanceSimulated, Source: s.name}, nil
 }
 
 func (s *SimAdapter) GetCandles(ctx context.Context, symbol, timeframe string, limit int) ([]adapter.Candle, error) {

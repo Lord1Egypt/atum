@@ -494,3 +494,18 @@ func TestGatewayFillUsesAuthorizedQuote(t *testing.T) {
 		t.Fatalf("authorized at 100, filled at %v", d.Order.FilledAt)
 	}
 }
+
+// Synthetic and replayed quotes say so (A13).
+func TestQuoteProvenanceLabels(t *testing.T) {
+	sq, err := NewSyntheticQuotes(1, time.Second, 10, 0.001, map[string]float64{"BTC/USDT": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := sq.GetPrice(context.Background(), "BTC/USDT")
+	st := NewStaticQuotes()
+	st.Set("BTC/USDT", 99, 101, time.Now())
+	r, _ := st.GetPrice(context.Background(), "BTC/USDT")
+	if p.Provenance != adapter.ProvenanceSynthetic || r.Provenance != adapter.ProvenanceReplay {
+		t.Fatalf("labels %q %q", p.Provenance, r.Provenance)
+	}
+}

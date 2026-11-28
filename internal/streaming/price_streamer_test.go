@@ -85,3 +85,30 @@ func TestPriceStreamer_CalculatesChangePct(t *testing.T) {
 		t.Errorf("expected 5.0%%, got %f%%", pct)
 	}
 }
+
+// Price history is keyed by venue and symbol, and events carry provenance
+// (A13): a second venue's first quote shows no change against the first
+// venue's price.
+func TestPriceStreamer_VenuesDoNotMix(t *testing.T) {
+	bus := engine.NewEventBus()
+	ps := NewPriceStreamer(PriceStreamerConfig{Bus: bus})
+	ch := make(chan engine.Event, 2)
+	bus.Subscribe("price.update", func(e engine.Event) { ch <- e })
+	ps.publishPrice("venue-a", "BTC/USDT", &adapter.Price{Last: 100})
+	ps.publishPrice("venue-b", "BTC/USDT", &adapter.Price{Last: 200, Provenance: adapter.ProvenanceSynthetic})
+	for i := 0; i < 2; i++ {
+		var e engine.Event
+		select {
+		case e = <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout")
+		}
+		if e.Data["exchange"] == "venue-b" {
+			if e.Data["change_pct"] != 0.0 || e.Data["provenance"] != adapter.ProvenanceSynthetic {
+				t.Fatalf("venue-b event %+v", e.Data)
+			}
+		} else if e.Data["provenance"] != adapter.ProvenanceObserved || e.Data["source"] != "venue-a" {
+			t.Fatalf("venue-a event %+v", e.Data)
+		}
+	}
+}

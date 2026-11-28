@@ -34,7 +34,8 @@ func (q *StaticQuotes) Set(symbol string, bid, ask float64, at time.Time) error 
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.quotes[symbol] = adapter.Price{Symbol: symbol, Bid: bid, Ask: ask, Last: (bid + ask) / 2, Timestamp: at}
+	q.quotes[symbol] = adapter.Price{Symbol: symbol, Bid: bid, Ask: ask, Last: (bid + ask) / 2, Timestamp: at,
+		Provenance: adapter.ProvenanceReplay, Source: "static-quotes"}
 	return nil
 }
 

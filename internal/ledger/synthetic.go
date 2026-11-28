@@ -80,6 +80,7 @@ func (q *SyntheticQuotes) GetPrice(_ context.Context, symbol string) (*adapter.P
 	half := w.mid * q.SpreadBps / 20000
 	return &adapter.Price{
 		Symbol: symbol, Bid: w.mid - half, Ask: w.mid + half, Last: w.mid,
-		Timestamp: q.start.Add(time.Duration(w.step) * q.Interval),
+		Timestamp:  q.start.Add(time.Duration(w.step) * q.Interval),
+		Provenance: adapter.ProvenanceSynthetic, Source: "atum-synthetic",
 	}, nil
 }

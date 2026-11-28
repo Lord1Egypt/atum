@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"github.com/Lord1Egypt/atum/internal/execution"
 	"net/http"
 	"strconv"
+
+	"github.com/Lord1Egypt/atum/internal/adapter"
+	"github.com/Lord1Egypt/atum/internal/execution"
 )
 
 // handleGetPrice returns the current price for a symbol from the configured exchange.
@@ -30,6 +32,7 @@ func (s *Server) handleGetPrice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
+	adapter.Label(price, adp.Name())
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(price)
@@ -74,6 +77,10 @@ func (s *Server) handleGetCandles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Candles come from an external venue's API and include the still-open
+	// bar; the headers carry that provenance without changing the body.
+	w.Header().Set("X-Atum-Provenance", adapter.ProvenanceObserved)
+	w.Header().Set("X-Atum-Source", adp.Name())
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(candles)
 }
