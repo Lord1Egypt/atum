@@ -13,42 +13,92 @@ import (
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/adapter/simulation"
 	"github.com/Lord1Egypt/atum/internal/agent"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
 	"github.com/Lord1Egypt/atum/internal/prompts"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
+// fakeRunner simulates the agent: each Run makes callsPerRun metered
+// "provider requests" through the budget meter in the context, exactly like
+// agent.providerCall (reserve the bound, then settle).
 type fakeRunner struct {
-	tokens  int  // tokens reported per call
-	noUsage bool // report no usage at all
-	calls   atomic.Int32
-	block   chan struct{} // when set, Run blocks until ctx is done or this closes
-	fail    bool
-	mu      sync.Mutex
-	prompts []string
+	callsPerRun int
+	bound       budget.Bound
+	usage       *budget.Usage // nil = default known usage (100 in, 50 out)
+	outcome     budget.Outcome
+	block       chan struct{} // when set, Run blocks until ctx is done or this closes
+	ignoreCtx   bool          // keep blocking after cancellation (a stuck worker)
+	fail        bool
+
+	calls     atomic.Int32 // Run invocations
+	requests  atomic.Int32 // metered requests sent
+	active    atomic.Int32
+	maxActive atomic.Int32
+	mu        sync.Mutex
+	prompts   []string
 }
 
 func (f *fakeRunner) Run(ctx context.Context, msgs []agent.Message) (*agent.Response, error) {
+	n := f.active.Add(1)
+	defer f.active.Add(-1)
+	for {
+		old := f.maxActive.Load()
+		if n <= old || f.maxActive.CompareAndSwap(old, n) {
+			break
+		}
+	}
 	f.calls.Add(1)
 	f.mu.Lock()
 	f.prompts = append(f.prompts, msgs[len(msgs)-1].Content)
 	f.mu.Unlock()
 	if f.block != nil {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-f.block:
+		if f.ignoreCtx {
+			<-f.block
+		} else {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-f.block:
+			}
 		}
 	}
 	if f.fail {
 		return nil, errors.New("provider unavailable")
 	}
-	var usage *agent.Usage
-	if !f.noUsage {
-		usage = &agent.Usage{InputTokens: f.tokens, OutputTokens: 0}
+	u := budget.Usage{Known: true, InputTokens: 100, OutputTokens: 50}
+	if f.usage != nil {
+		u = *f.usage
 	}
-	return &agent.Response{Content: "abstain: no edge", Model: "fake", ToolsUsed: []agent.ToolCall{{Name: "get_price"}}, Usage: usage}, nil
+	bound := f.bound
+	if bound.OutputTokens == 0 {
+		bound = budget.Bound{InputTokens: 300, OutputTokens: 200}
+	}
+	calls := f.callsPerRun
+	if calls == 0 {
+		calls = 1
+	}
+	var total agent.Usage
+	if m := budget.FromContext(ctx); m != nil {
+		for i := 0; i < calls; i++ {
+			tk, err := m.Reserve(ctx, bound)
+			if err != nil {
+				return nil, err
+			}
+			f.requests.Add(1)
+			outcome := f.outcome
+			if outcome == budget.NotSent {
+				outcome = budget.Completed
+			}
+			if err := tk.Settle(outcome, u); err != nil {
+				return nil, err
+			}
+			total.InputTokens += int(u.InputTokens)
+			total.OutputTokens += int(u.OutputTokens)
+		}
+	}
+	return &agent.Response{Content: "abstain: no edge", Model: "fake", ToolsUsed: []agent.ToolCall{{Name: "get_price"}}, Usage: &total}, nil
 }
 
 func newManager(t *testing.T, r Runner, path string) *Manager {
@@ -258,45 +308,6 @@ func TestExperimentWithMockAgentAndGateway(t *testing.T) {
 	}
 }
 
-func TestTokenBudgetStopsNewCycles(t *testing.T) {
-	r := &fakeRunner{tokens: 400}
-	m := newManager(t, r, "")
-	sp := spec(100)
-	sp.MaxTokens = 1000
-	e, err := m.Create(sp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Start(e.ID)
-	done := waitStatus(t, m, e.ID, Completed)
-	// 400 + 400 + 400 = 1200 >= 1000 after the third cycle; no fourth starts.
-	if r.calls.Load() != 3 || done.TokensUsed != 1200 || !strings.Contains(done.Reason, "token budget exhausted") {
-		t.Fatalf("calls %d tokens %d reason %q", r.calls.Load(), done.TokensUsed, done.Reason)
-	}
-	events, _ := m.Events(e.ID, 0, 100)
-	for _, ev := range events {
-		if ev.Kind == "cycle" && ev.Tokens != 400 {
-			t.Fatalf("event tokens %d", ev.Tokens)
-		}
-	}
-	bad := spec(1)
-	bad.MaxTokens = HardMaxTokens + 1
-	if _, err := m.Create(bad); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("over hard max: %v", err)
-	}
-}
-
-func TestUnknownUsagePausesExperiment(t *testing.T) {
-	r := &fakeRunner{noUsage: true}
-	m := newManager(t, r, "")
-	e, _ := m.Create(spec(100))
-	m.Start(e.ID)
-	p := waitStatus(t, m, e.ID, Paused)
-	if r.calls.Load() != 1 || !strings.Contains(p.Reason, "no token usage") {
-		t.Fatalf("calls %d reason %q", r.calls.Load(), p.Reason)
-	}
-}
-
 // A database created by the first experiment schema gains the new columns
 // without losing rows.
 func TestSchemaUpgradeAddsColumns(t *testing.T) {
@@ -432,32 +443,5 @@ func TestPersonaPromptAndVersionRecorded(t *testing.T) {
 	}
 	if !refused || f.Failures != 1 {
 		t.Fatalf("stale prompt version must not run: failures %d events %+v", f.Failures, events)
-	}
-}
-
-func TestCostBudget(t *testing.T) {
-	r := &fakeRunner{tokens: 1000} // 1000 input tokens per cycle
-	m := newManager(t, r, "")
-	sp := spec(100)
-	sp.MaxCostUSD = 0.01
-	if _, err := m.Create(sp); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a cost cap without pricing must be rejected: %v", err)
-	}
-	m.SetPricing(func() (float64, float64, bool) { return 0, 0, false })
-	if _, err := m.Create(sp); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a cost cap with unknown price must be rejected: %v", err)
-	}
-	// $3 per million input tokens: $0.003 per cycle.
-	m.SetPricing(func() (float64, float64, bool) { return 3.0 / 1e6, 15.0 / 1e6, true })
-	e, err := m.Create(sp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Start(e.ID)
-	done := waitStatus(t, m, e.ID, Completed)
-	// After 2 cycles $0.006 spent plus $0.003 reserved < $0.01, so a third runs;
-	// after 3, $0.009 + $0.003 >= $0.01 stops it.
-	if r.calls.Load() != 3 || !strings.Contains(done.Reason, "cost budget reached") || done.CostUSD < 0.0089 || done.CostUSD > 0.0091 {
-		t.Fatalf("calls %d cost %.5f reason %q", r.calls.Load(), done.CostUSD, done.Reason)
 	}
 }

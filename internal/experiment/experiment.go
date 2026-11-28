@@ -3,6 +3,14 @@
 // scheduled cycles, without new chat messages, until a limit, a stop or a
 // failure. Every cycle is recorded. Orders still go through the agent's
 // tools and the execution gateway; this package grants no extra authority.
+//
+// Safety properties:
+//   - Budgets are enforced per provider request (see meter.go): a request
+//     whose worst case does not fit is never sent.
+//   - Each run has a generation; every write from a run is fenced by it, so
+//     a stale worker can never modify a newer run's state, and a new run
+//     starts only after the previous worker has exited.
+//   - Every database write is checked; persistence failures stop the run.
 package experiment
 
 import (
@@ -18,6 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Lord1Egypt/atum/internal/agent"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/prompts"
 )
 
@@ -50,6 +59,8 @@ const (
 	// MaxConsecutiveFailures fails the experiment instead of retrying forever.
 	MaxConsecutiveFailures = 3
 	maxEventText           = 4000
+	// defaultJoinTimeout bounds how long Start waits for a previous worker.
+	defaultJoinTimeout = 30 * time.Second
 )
 
 var (
@@ -57,6 +68,10 @@ var (
 	ErrInvalid    = errors.New("experiment: invalid request")
 	ErrTransition = errors.New("experiment: invalid state transition")
 	ErrCapacity   = errors.New("experiment: too many running experiments")
+	// errStale means a write came from a superseded run generation.
+	errStale = errors.New("experiment: stale run generation")
+	// ErrPersistence wraps database failures; the run stops (fail closed).
+	ErrPersistence = errors.New("experiment: persistence failure")
 )
 
 // Spec is the immutable configuration chosen at creation.
@@ -80,8 +95,8 @@ type Spec struct {
 	Persona        string `json:"persona,omitempty"`
 	PersonaVersion string `json:"persona_version,omitempty"`
 	// MaxCostUSD is a hard spend cap computed from reported tokens and the
-	// model's configured prices. Creating an experiment with a cap fails if
-	// the price is unknown.
+	// model's configured prices. Creating or starting an experiment with a
+	// cap fails if the price is unknown.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
 }
 
@@ -95,37 +110,46 @@ type PriceFunc func(ctx context.Context, venue, symbol string) (float64, error)
 
 // Experiment is the persisted state.
 type Experiment struct {
-	ID         string     `json:"id"`
-	Spec       Spec       `json:"spec"`
-	Status     Status     `json:"status"`
-	Reason     string     `json:"reason,omitempty"`
-	Cycles     int        `json:"cycles"`
-	Failures   int        `json:"consecutive_failures"`
-	TokensUsed int        `json:"tokens_used"`
-	CostUSD    float64    `json:"cost_usd"`
-	LastCost   float64    `json:"last_cycle_cost_usd"`
-	CreatedAt  time.Time  `json:"created_at"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	ID             string     `json:"id"`
+	Spec           Spec       `json:"spec"`
+	Status         Status     `json:"status"`
+	Reason         string     `json:"reason,omitempty"`
+	Cycles         int        `json:"cycles"`
+	Failures       int        `json:"consecutive_failures"`
+	TokensUsed     int64      `json:"tokens_used"`
+	TokensReserved int64      `json:"tokens_reserved"`
+	CostUSD        float64    `json:"cost_usd"`
+	CostReserved   float64    `json:"cost_reserved_usd"`
+	UsageUnknown   bool       `json:"usage_unknown"`
+	Generation     int64      `json:"generation"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	EndedAt        *time.Time `json:"ended_at,omitempty"`
 }
 
-// Event records one cycle or lifecycle change.
+// Event records one cycle, provider call or lifecycle change.
 type Event struct {
 	Seq       int64     `json:"seq"`
-	Kind      string    `json:"kind"` // lifecycle | cycle | cycle_error
+	Kind      string    `json:"kind"` // lifecycle | cycle | cycle_error | usage
 	Cycle     int       `json:"cycle,omitempty"`
 	Trigger   string    `json:"trigger,omitempty"`
 	Tools     []string  `json:"tools,omitempty"`
 	Text      string    `json:"text,omitempty"`
 	Model     string    `json:"model,omitempty"`
 	Duration  int64     `json:"duration_ms,omitempty"`
-	Tokens    int       `json:"tokens,omitempty"`
+	Tokens    int64     `json:"tokens,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 // Runner is the agent interface used for cycles.
 type Runner interface {
 	Run(ctx context.Context, messages []agent.Message) (*agent.Response, error)
+}
+
+type runHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	gen    int64
 }
 
 // Manager owns experiment state and the running loops.
@@ -136,10 +160,10 @@ type Manager struct {
 	maxRunning  int
 	now         func() time.Time
 	mu          sync.Mutex
-	running     map[string]context.CancelFunc
-	wg          sync.WaitGroup
+	runs        map[string]*runHandle
 	shutdown    bool
 	minInterval time.Duration
+	joinTimeout time.Duration
 	// unit scales Spec.IntervalS and MaxMinutes (seconds/minutes in
 	// production; tests shrink it).
 	unit time.Duration
@@ -188,6 +212,10 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"experiment_events", "tokens", `ALTER TABLE experiment_events ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`},
 	{"experiments", "cost_usd", `ALTER TABLE experiments ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`},
 	{"experiments", "last_cost_usd", `ALTER TABLE experiments ADD COLUMN last_cost_usd REAL NOT NULL DEFAULT 0`},
+	{"experiments", "generation", `ALTER TABLE experiments ADD COLUMN generation INTEGER NOT NULL DEFAULT 0`},
+	{"experiments", "tokens_reserved", `ALTER TABLE experiments ADD COLUMN tokens_reserved INTEGER NOT NULL DEFAULT 0`},
+	{"experiments", "cost_reserved", `ALTER TABLE experiments ADD COLUMN cost_reserved REAL NOT NULL DEFAULT 0`},
+	{"experiments", "usage_unknown", `ALTER TABLE experiments ADD COLUMN usage_unknown INTEGER NOT NULL DEFAULT 0`},
 }
 
 func ensureColumns(db *sql.DB) error {
@@ -205,9 +233,11 @@ func ensureColumns(db *sql.DB) error {
 	return nil
 }
 
-// NewManager creates the tables and recovers state after a restart: any
-// experiment left running is marked paused and is never resumed
-// automatically. venueOK reports whether a venue name is a virtual venue.
+// NewManager creates the tables and recovers state after a restart:
+//   - experiments left running become paused (new generation) and are never
+//     resumed automatically;
+//   - reservations left outstanding by a crash are charged in full, because
+//     the provider may have billed those requests.
 func NewManager(db *sql.DB, runner Runner, venueOK func(string) bool, maxRunning int) (*Manager, error) {
 	for _, s := range schema {
 		if _, err := db.Exec(s); err != nil {
@@ -221,25 +251,66 @@ func NewManager(db *sql.DB, runner Runner, venueOK func(string) bool, maxRunning
 		maxRunning = 2
 	}
 	m := &Manager{db: db, runner: runner, venues: venueOK, maxRunning: maxRunning,
-		now: func() time.Time { return time.Now().UTC() }, running: map[string]context.CancelFunc{}, minInterval: MinInterval, unit: time.Second, checkEvery: 5 * time.Second}
-	rows, err := db.Query(`SELECT id FROM experiments WHERE status = ?`, Running)
-	if err != nil {
-		return nil, err
-	}
-	var stale []string
-	for rows.Next() {
-		var id string
-		rows.Scan(&id)
-		stale = append(stale, id)
-	}
-	rows.Close()
-	for _, id := range stale {
-		if err := m.setStatus(id, Paused, "server restarted; resume explicitly"); err != nil {
-			return nil, err
-		}
-		m.event(id, Event{Kind: "lifecycle", Text: "paused after server restart"})
+		now: func() time.Time { return time.Now().UTC() }, runs: map[string]*runHandle{}, minInterval: MinInterval,
+		joinTimeout: defaultJoinTimeout, unit: time.Second, checkEvery: 5 * time.Second}
+	if err := m.recover(); err != nil {
+		return nil, fmt.Errorf("experiment recovery: %w", err)
 	}
 	return m, nil
+}
+
+func (m *Manager) recover() error {
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ts := m.now().Format(time.RFC3339Nano)
+	rows, err := tx.Query(`SELECT id, status, tokens_reserved, cost_reserved FROM experiments WHERE status = ? OR tokens_reserved != 0 OR cost_reserved != 0`, Running)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		id     string
+		status Status
+		tokens int64
+		cost   float64
+	}
+	var list []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.status, &p.tokens, &p.cost); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range list {
+		if p.tokens != 0 || p.cost != 0 {
+			if _, err := tx.Exec(`UPDATE experiments SET tokens_used = tokens_used + tokens_reserved, cost_usd = cost_usd + cost_reserved,
+				tokens_reserved = 0, cost_reserved = 0 WHERE id = ?`, p.id); err != nil {
+				return err
+			}
+			if err := insertEvent(tx, p.id, Event{Kind: "usage", Tokens: p.tokens,
+				Text: fmt.Sprintf("charged %d reserved tokens ($%.6f) left outstanding by an interrupted run; outcome unknown", p.tokens, p.cost)}, ts); err != nil {
+				return err
+			}
+		}
+		if p.status == Running {
+			if _, err := tx.Exec(`UPDATE experiments SET status = ?, reason = ?, generation = generation + 1 WHERE id = ?`,
+				Paused, "server restarted; resume explicitly", p.id); err != nil {
+				return err
+			}
+			if err := insertEvent(tx, p.id, Event{Kind: "lifecycle", Text: "paused after server restart"}, ts); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // Create validates and stores a new experiment in the created state.
@@ -254,6 +325,11 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 	}
 	if len(spec.Symbols) == 0 || len(spec.Symbols) > 50 {
 		return Experiment{}, fmt.Errorf("%w: 1 to 50 symbols are required", ErrInvalid)
+	}
+	for _, s := range spec.Symbols {
+		if strings.TrimSpace(s) == "" || len(s) > 40 {
+			return Experiment{}, fmt.Errorf("%w: invalid symbol %q", ErrInvalid, s)
+		}
 	}
 	if spec.IntervalS == 0 {
 		spec.IntervalS = int(DefaultInterval / time.Second)
@@ -272,18 +348,15 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 		return Experiment{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	spec.Persona, spec.PersonaVersion = persona.Name, persona.Version
-	if spec.MaxCostUSD < 0 || spec.MaxCostUSD > 10_000 {
+	if !(spec.MaxCostUSD >= 0) || spec.MaxCostUSD > 10_000 {
 		return Experiment{}, fmt.Errorf("%w: max_cost_usd must be between 0 (no cap) and 10000", ErrInvalid)
 	}
 	if spec.MaxCostUSD > 0 {
-		if m.pricing == nil {
-			return Experiment{}, fmt.Errorf("%w: max_cost_usd needs model prices, but no pricing is configured", ErrInvalid)
-		}
-		if _, _, known := m.pricing(); !known {
-			return Experiment{}, fmt.Errorf("%w: the model's price is unknown; set price_input_per_mtok and price_output_per_mtok for its provider", ErrInvalid)
+		if _, err := m.currentPrices(); err != nil {
+			return Experiment{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 	}
-	if spec.TriggerMovePct != 0 && (spec.TriggerMovePct < 0.05 || spec.TriggerMovePct > 50) {
+	if spec.TriggerMovePct != 0 && !(spec.TriggerMovePct >= 0.05 && spec.TriggerMovePct <= 50) {
 		return Experiment{}, fmt.Errorf("%w: trigger_move_pct must be 0 (off) or between 0.05 and 50", ErrInvalid)
 	}
 	if spec.MaxTokens < 0 || spec.MaxTokens > HardMaxTokens {
@@ -296,22 +369,46 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 	}
 	e := Experiment{ID: uuid.NewString(), Spec: spec, Status: Created, CreatedAt: m.now()}
 	raw, _ := json.Marshal(spec)
-	if _, err := m.db.Exec(`INSERT INTO experiments (id, spec, status, created_at) VALUES (?, ?, ?, ?)`,
-		e.ID, string(raw), e.Status, e.CreatedAt.Format(time.RFC3339Nano)); err != nil {
-		return Experiment{}, err
+	ts := e.CreatedAt.Format(time.RFC3339Nano)
+	err = m.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO experiments (id, spec, status, created_at) VALUES (?, ?, ?, ?)`, e.ID, string(raw), e.Status, ts); err != nil {
+			return err
+		}
+		return insertEvent(tx, e.ID, Event{Kind: "lifecycle", Text: "created"}, ts)
+	})
+	if err != nil {
+		return Experiment{}, fmt.Errorf("%w: %v", ErrPersistence, err)
 	}
-	m.event(e.ID, Event{Kind: "lifecycle", Text: "created"})
 	return e, nil
 }
 
+// currentPrices returns validated model prices, or an error when pricing is
+// missing, unknown, negative or non-finite.
+func (m *Manager) currentPrices() (budget.Prices, error) {
+	if m.pricing == nil {
+		return budget.Prices{}, fmt.Errorf("max_cost_usd needs model prices, but no pricing is configured")
+	}
+	in, out, known := m.pricing()
+	if !known {
+		return budget.Prices{}, fmt.Errorf("the model's price is unknown; set price_input_per_mtok and price_output_per_mtok for its provider")
+	}
+	p := budget.Prices{Input: in, Output: out}
+	if err := p.Validate(); err != nil {
+		return budget.Prices{}, err
+	}
+	return p, nil
+}
+
+const selectCols = `id, spec, status, reason, cycles, failures, tokens_used, tokens_reserved, cost_usd, cost_reserved, usage_unknown, generation, created_at, started_at, ended_at`
+
 // Get returns one experiment.
 func (m *Manager) Get(id string) (Experiment, error) {
-	return m.scan(m.db.QueryRow(`SELECT id, spec, status, reason, cycles, failures, tokens_used, cost_usd, last_cost_usd, created_at, started_at, ended_at FROM experiments WHERE id = ?`, id))
+	return m.scan(m.db.QueryRow(`SELECT `+selectCols+` FROM experiments WHERE id = ?`, id))
 }
 
 // List returns all experiments, newest first.
 func (m *Manager) List() ([]Experiment, error) {
-	rows, err := m.db.Query(`SELECT id, spec, status, reason, cycles, failures, tokens_used, cost_usd, last_cost_usd, created_at, started_at, ended_at FROM experiments ORDER BY created_at DESC`)
+	rows, err := m.db.Query(`SELECT ` + selectCols + ` FROM experiments ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -331,13 +428,18 @@ func (m *Manager) scan(row interface{ Scan(...any) error }) (Experiment, error) 
 	var e Experiment
 	var spec, created string
 	var started, ended sql.NullString
-	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &e.TokensUsed, &e.CostUSD, &e.LastCost, &created, &started, &ended); err != nil {
+	var unknown int
+	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &e.TokensUsed, &e.TokensReserved,
+		&e.CostUSD, &e.CostReserved, &unknown, &e.Generation, &created, &started, &ended); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Experiment{}, ErrNotFound
 		}
 		return Experiment{}, err
 	}
-	json.Unmarshal([]byte(spec), &e.Spec)
+	if err := json.Unmarshal([]byte(spec), &e.Spec); err != nil {
+		return Experiment{}, fmt.Errorf("experiment %s: corrupt spec: %w", e.ID, err)
+	}
+	e.UsageUnknown = unknown != 0
 	e.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	if started.Valid {
 		t, _ := time.Parse(time.RFC3339Nano, started.String)
@@ -375,13 +477,29 @@ func (m *Manager) Events(id string, after int64, limit int) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// Start (or resume) runs an experiment's loop. Allowed from created or paused.
+// Start (or resume) runs an experiment. Allowed from created or paused. If a
+// previous worker of this experiment is still stopping, Start waits for it
+// to exit (bounded) so two generations never run at once.
 func (m *Manager) Start(id string) (Experiment, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.shutdown {
+		m.mu.Unlock()
 		return Experiment{}, fmt.Errorf("%w: server is shutting down", ErrTransition)
 	}
+	if h, ok := m.runs[id]; ok {
+		m.mu.Unlock()
+		select {
+		case <-h.done:
+		case <-time.After(m.joinTimeout):
+			return Experiment{}, fmt.Errorf("%w: the previous run is still stopping; retry shortly", ErrTransition)
+		}
+		m.mu.Lock()
+		if _, still := m.runs[id]; still {
+			m.mu.Unlock()
+			return Experiment{}, fmt.Errorf("%w: the previous run is still stopping; retry shortly", ErrTransition)
+		}
+	}
+	defer m.mu.Unlock()
 	e, err := m.Get(id)
 	if err != nil {
 		return Experiment{}, err
@@ -389,25 +507,50 @@ func (m *Manager) Start(id string) (Experiment, error) {
 	if e.Status != Created && e.Status != Paused {
 		return Experiment{}, fmt.Errorf("%w: cannot start from %s", ErrTransition, e.Status)
 	}
-	if len(m.running) >= m.maxRunning {
+	if len(m.runs) >= m.maxRunning {
 		return Experiment{}, fmt.Errorf("%w (limit %d)", ErrCapacity, m.maxRunning)
 	}
-	now := m.now()
-	if e.StartedAt == nil {
-		if _, err := m.db.Exec(`UPDATE experiments SET started_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), id); err != nil {
+	var prices budget.Prices
+	priced := false
+	if p, err := m.currentPrices(); err == nil {
+		prices, priced = p, true
+	} else if e.Spec.MaxCostUSD > 0 {
+		return Experiment{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	ts := m.now().Format(time.RFC3339Nano)
+	var gen int64
+	err = m.inTx(func(tx *sql.Tx) error {
+		// Resuming acknowledges any earlier "usage unknown" block.
+		res, err := tx.Exec(`UPDATE experiments SET status = ?, reason = '', usage_unknown = 0, generation = generation + 1,
+			started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN (?, ?)`, Running, ts, id, Created, Paused)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("%w: state changed concurrently", ErrTransition)
+		}
+		if err := tx.QueryRow(`SELECT generation FROM experiments WHERE id = ?`, id).Scan(&gen); err != nil {
+			return err
+		}
+		return insertEvent(tx, id, Event{Kind: "lifecycle", Text: fmt.Sprintf("started (generation %d)", gen)}, ts)
+	})
+	if err != nil {
+		if errors.Is(err, ErrTransition) {
 			return Experiment{}, err
 		}
-		e.StartedAt = &now
+		return Experiment{}, fmt.Errorf("%w: %v", ErrPersistence, err)
 	}
-	if err := m.setStatus(id, Running, ""); err != nil {
+	e, err = m.Get(id)
+	if err != nil {
 		return Experiment{}, err
 	}
-	m.event(id, Event{Kind: "lifecycle", Text: "started"})
 	ctx, cancel := context.WithCancel(context.Background())
-	m.running[id] = cancel
-	m.wg.Add(1)
-	go m.loop(ctx, id, e)
-	return m.Get(id)
+	h := &runHandle{cancel: cancel, done: make(chan struct{}), gen: gen}
+	m.runs[id] = h
+	meter := &meter{m: m, id: id, gen: gen, spec: e.Spec, prices: prices, priced: priced}
+	go m.loop(ctx, h, e, meter)
+	return e, nil
 }
 
 // Pause stops scheduling cycles; an in-flight cycle is cancelled.
@@ -422,99 +565,162 @@ func (m *Manager) Stop(id string) (Experiment, error) {
 
 func (m *Manager) halt(id string, to Status, reason string) (Experiment, error) {
 	m.mu.Lock()
-	e, err := m.Get(id)
+	defer m.mu.Unlock()
+	from := []any{Running}
+	if to == Stopped {
+		from = []any{Running, Paused, Created}
+	}
+	ts := m.now().Format(time.RFC3339Nano)
+	err := m.inTx(func(tx *sql.Tx) error {
+		// Bumping the generation fences out the current worker immediately.
+		q := `UPDATE experiments SET status = ?, reason = ?, generation = generation + 1, ended_at = COALESCE(?, ended_at)
+			WHERE id = ? AND status IN (` + strings.TrimSuffix(strings.Repeat("?,", len(from)), ",") + `)`
+		args := append([]any{to, reason, endedAt(to, ts), id}, from...)
+		res, err := tx.Exec(q, args...)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			if _, err := m.getTx(tx, id); errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: cannot %s now", ErrTransition, to)
+		}
+		return insertEvent(tx, id, Event{Kind: "lifecycle", Text: reason}, ts)
+	})
 	if err != nil {
-		m.mu.Unlock()
-		return Experiment{}, err
+		if errors.Is(err, ErrTransition) || errors.Is(err, ErrNotFound) {
+			return Experiment{}, err
+		}
+		return Experiment{}, fmt.Errorf("%w: %v", ErrPersistence, err)
 	}
-	allowed := e.Status == Running || (to == Stopped && (e.Status == Paused || e.Status == Created))
-	if !allowed {
-		m.mu.Unlock()
-		return Experiment{}, fmt.Errorf("%w: cannot %s from %s", ErrTransition, to, e.Status)
+	if h, ok := m.runs[id]; ok {
+		h.cancel() // the handle stays until the worker exits (see loop)
 	}
-	if cancel, ok := m.running[id]; ok {
-		cancel()
-		delete(m.running, id)
-	}
-	err = m.setStatus(id, to, reason)
-	m.mu.Unlock()
-	if err != nil {
-		return Experiment{}, err
-	}
-	m.event(id, Event{Kind: "lifecycle", Text: reason})
 	return m.Get(id)
 }
 
-// Shutdown pauses all running experiments and waits for their loops.
+// Shutdown pauses all running experiments and waits for their workers.
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	m.shutdown = true
-	ids := make([]string, 0, len(m.running))
-	for id, cancel := range m.running {
-		cancel()
-		ids = append(ids, id)
+	handles := make([]*runHandle, 0, len(m.runs))
+	for _, h := range m.runs {
+		h.cancel()
+		handles = append(handles, h)
 	}
-	m.running = map[string]context.CancelFunc{}
 	m.mu.Unlock()
-	m.wg.Wait()
-	for _, id := range ids {
-		m.setStatus(id, Paused, "server shutdown; resume explicitly")
-		m.event(id, Event{Kind: "lifecycle", Text: "paused at server shutdown"})
+	deadline := time.After(m.joinTimeout)
+	for _, h := range handles {
+		select {
+		case <-h.done:
+		case <-deadline:
+		}
 	}
+	ts := m.now().Format(time.RFC3339Nano)
+	m.inTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM experiments WHERE status = ?`, Running)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			rows.Scan(&id)
+			ids = append(ids, id)
+		}
+		rows.Close()
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE experiments SET status = ?, reason = ?, generation = generation + 1 WHERE id = ? AND status = ?`,
+				Paused, "server shutdown; resume explicitly", id, Running); err != nil {
+				return err
+			}
+			if err := insertEvent(tx, id, Event{Kind: "lifecycle", Text: "paused at server shutdown"}, ts); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-func (m *Manager) loop(ctx context.Context, id string, e Experiment) {
-	defer m.wg.Done()
+func (m *Manager) loop(ctx context.Context, h *runHandle, e Experiment, mt *meter) {
+	id, gen := e.ID, h.gen
+	defer func() {
+		m.mu.Lock()
+		if cur, ok := m.runs[id]; ok && cur == h {
+			delete(m.runs, id)
+		}
+		m.mu.Unlock()
+		close(h.done)
+	}()
 	interval := time.Duration(e.Spec.IntervalS) * m.unit
 	deadline := e.StartedAt.Add(time.Duration(e.Spec.MaxMinutes) * 60 * m.unit)
 	trigger := "start"
-	timer := time.NewTimer(0)
-	defer timer.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
 		cur, err := m.Get(id)
-		if err != nil || cur.Status != Running {
+		if err != nil {
+			m.failClosed(id, gen, fmt.Errorf("read state: %w", err))
 			return
 		}
-		if cur.Cycles >= cur.Spec.MaxCycles {
-			m.finish(id, Completed, fmt.Sprintf("reached max_cycles %d", cur.Spec.MaxCycles))
+		if cur.Generation != gen || cur.Status != Running {
 			return
 		}
-		if !m.now().Before(deadline) {
-			m.finish(id, Completed, fmt.Sprintf("reached max_minutes %d", cur.Spec.MaxMinutes))
+		if stop, reason := limitReached(cur, deadline, m.now()); stop != "" {
+			m.finish(id, gen, stop, reason)
 			return
 		}
-		// Reserve the last cycle's cost before dispatching the next one.
-		if cur.Spec.MaxCostUSD > 0 && cur.CostUSD+cur.LastCost >= cur.Spec.MaxCostUSD {
-			m.finish(id, Completed, fmt.Sprintf("cost budget reached: spent $%.4f of $%.2f (next cycle reserved $%.4f)",
-				cur.CostUSD, cur.Spec.MaxCostUSD, cur.LastCost))
+		res := m.cycle(ctx, cur, gen, trigger, mt)
+		switch {
+		case errors.Is(res, errStale) || ctx.Err() != nil:
+			return
+		case errors.Is(res, ErrPersistence):
+			m.failClosed(id, gen, res)
+			return
+		case errors.Is(res, budget.ErrExhausted):
+			m.finish(id, gen, Completed, "budget would be exceeded by the next provider request; request not sent")
+			return
+		case errors.Is(res, budget.ErrUndeterminable):
+			m.finish(id, gen, Paused, "provider spending could not be determined; the budget cannot be enforced, so the experiment was paused")
 			return
 		}
-		if cur.TokensUsed >= cur.Spec.MaxTokens {
-			m.finish(id, Completed, fmt.Sprintf("token budget exhausted: used %d of %d", cur.TokensUsed, cur.Spec.MaxTokens))
+		after, err := m.Get(id)
+		if err != nil {
+			m.failClosed(id, gen, fmt.Errorf("read state: %w", err))
 			return
 		}
-		if !m.cycle(ctx, cur, trigger) {
-			m.finish(id, Paused, "provider reported no token usage; the budget cannot be enforced, so the experiment was paused")
+		if after.Generation != gen {
 			return
 		}
-		if ctx.Err() != nil {
+		if after.UsageUnknown {
+			m.finish(id, gen, Paused, "provider spending could not be determined; the budget cannot be enforced, so the experiment was paused")
 			return
 		}
-		if after, err := m.Get(id); err == nil && after.Failures >= MaxConsecutiveFailures {
-			m.finish(id, Failed, fmt.Sprintf("%d consecutive cycle failures", after.Failures))
+		if after.Failures >= MaxConsecutiveFailures {
+			m.finish(id, gen, Failed, fmt.Sprintf("%d consecutive cycle failures", after.Failures))
 			return
 		}
 		var ok bool
-		if trigger, ok = m.wait(ctx, cur, interval); !ok {
+		if trigger, ok = m.wait(ctx, after, interval); !ok {
 			return
 		}
-		timer.Reset(0)
 	}
+}
+
+// limitReached reports a terminal status when a pre-cycle limit is hit.
+func limitReached(e Experiment, deadline, now time.Time) (Status, string) {
+	switch {
+	case e.Cycles >= e.Spec.MaxCycles:
+		return Completed, fmt.Sprintf("reached max_cycles %d", e.Spec.MaxCycles)
+	case !now.Before(deadline):
+		return Completed, fmt.Sprintf("reached max_minutes %d", e.Spec.MaxMinutes)
+	case e.UsageUnknown:
+		return Paused, "provider spending could not be determined; the budget cannot be enforced, so the experiment was paused"
+	case e.TokensUsed+e.TokensReserved >= int64(e.Spec.MaxTokens):
+		return Completed, fmt.Sprintf("token budget exhausted: used %d of %d", e.TokensUsed, e.Spec.MaxTokens)
+	case e.Spec.MaxCostUSD > 0 && e.CostUSD+e.CostReserved >= e.Spec.MaxCostUSD:
+		return Completed, fmt.Sprintf("cost budget exhausted: spent $%.6f of $%.2f", e.CostUSD, e.Spec.MaxCostUSD)
+	}
+	return "", ""
 }
 
 // wait sleeps until the next scheduled cycle, or earlier when a watched
@@ -571,34 +777,47 @@ func (m *Manager) wait(ctx context.Context, e Experiment, interval time.Duration
 	}
 }
 
-// finish ends a run from inside its loop. It is a no-op if an operator
-// already halted the experiment, so a stop is never overwritten.
-func (m *Manager) finish(id string, to Status, reason string) {
-	m.mu.Lock()
-	if _, ok := m.running[id]; !ok {
-		m.mu.Unlock()
-		return
+// finish ends a run from inside its loop, fenced by generation: if an
+// operator already halted or restarted the experiment, nothing is written.
+func (m *Manager) finish(id string, gen int64, to Status, reason string) {
+	ts := m.now().Format(time.RFC3339Nano)
+	err := m.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE experiments SET status = ?, reason = ?, ended_at = COALESCE(?, ended_at) WHERE id = ? AND generation = ?`,
+			to, reason, endedAt(to, ts), id, gen)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errStale
+		}
+		return insertEvent(tx, id, Event{Kind: "lifecycle", Text: reason}, ts)
+	})
+	if err != nil && !errors.Is(err, errStale) {
+		m.failClosed(id, gen, err)
 	}
-	delete(m.running, id)
-	m.setStatus(id, to, reason)
-	m.mu.Unlock()
-	m.event(id, Event{Kind: "lifecycle", Text: reason})
 }
 
-// cycle runs one bounded agent turn. The agent gets a compact task contract,
-// not the full history: objective, account, symbols, cycle number, limits.
-// It returns false when the provider reported no usage, so the token budget
-// cannot be enforced; unknown usage is never treated as free.
-func (m *Manager) cycle(ctx context.Context, e Experiment, trigger string) bool {
+// failClosed marks the run failed after a persistence error. If even that
+// write fails the run has already stopped (the loop returns) and no further
+// provider requests are made; the state is reconciled at the next start.
+func (m *Manager) failClosed(id string, gen int64, cause error) {
+	ts := m.now().Format(time.RFC3339Nano)
+	m.db.Exec(`UPDATE experiments SET status = ?, reason = ?, ended_at = COALESCE(ended_at, ?) WHERE id = ? AND generation = ?`,
+		Failed, truncate("persistence failure, run stopped: "+cause.Error()), ts, id, gen)
+}
+
+// cycle runs one bounded agent turn under the run's scope and budget meter,
+// then commits the cycle result and its event atomically, fenced by the
+// generation. It returns errStale, a budget error, an ErrPersistence error,
+// or nil.
+func (m *Manager) cycle(ctx context.Context, e Experiment, gen int64, trigger string, mt *meter) error {
 	n := e.Cycles + 1
 	persona, err := prompts.Resolve(e.Spec.Persona)
 	if err != nil || (e.Spec.PersonaVersion != "" && persona.Version != e.Spec.PersonaVersion) {
 		// The reviewed prompt changed after the experiment was created. An
 		// experiment must not silently switch prompt versions mid-run.
-		m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = failures + 1 WHERE id = ?`, e.ID)
-		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: fmt.Sprintf(
+		return m.commitCycle(e.ID, gen, false, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: fmt.Sprintf(
 			"persona %q version %s is no longer available; create a successor experiment", e.Spec.Persona, e.Spec.PersonaVersion)})
-		return true
 	}
 	contract := fmt.Sprintf("## Research contract (persona %s, version %s)\n%s\n## Task\n", persona.Name, persona.Version, persona.Text)
 	prompt := contract + fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q (trigger: %s).
@@ -610,56 +829,104 @@ Use tools to observe current data for these symbols on venue %q. Decide one of: 
 
 	cctx, cancel := context.WithTimeout(ctx, CycleTimeout)
 	defer cancel()
+	cctx = agent.WithScope(cctx, agent.Scope{ExperimentID: e.ID, Venue: e.Spec.Venue, Symbols: e.Spec.Symbols})
+	cctx = budget.WithMeter(cctx, mt)
 	start := m.now()
 	resp, err := m.runner.Run(cctx, []agent.Message{{Role: "user", Content: prompt}})
 	dur := m.now().Sub(start).Milliseconds()
+	if mt.persistErr() != nil {
+		return fmt.Errorf("%w: %v", ErrPersistence, mt.persistErr())
+	}
 	if ctx.Err() != nil {
-		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: "cancelled", Duration: dur})
-		return true
+		return errStale // cancelled by pause/stop/shutdown; nothing more to record for this generation
 	}
 	if err != nil {
-		m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = failures + 1 WHERE id = ?`, e.ID)
-		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: err.Error(), Duration: dur})
-		return true
+		cerr := m.commitCycle(e.ID, gen, false, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: err.Error(), Duration: dur})
+		if cerr != nil {
+			return cerr
+		}
+		if errors.Is(err, budget.ErrExhausted) || errors.Is(err, budget.ErrUndeterminable) {
+			return err
+		}
+		return nil
 	}
 	var tools []string
 	for _, t := range resp.ToolsUsed {
 		tools = append(tools, t.Name)
 	}
-	tokens, cost := 0, 0.0
+	var tokens int64
 	if resp.Usage != nil {
-		tokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
-		if m.pricing != nil {
-			if in, out, known := m.pricing(); known {
-				cost = float64(resp.Usage.InputTokens)*in + float64(resp.Usage.OutputTokens)*out
-			}
+		tokens = int64(resp.Usage.InputTokens + resp.Usage.OutputTokens)
+	}
+	return m.commitCycle(e.ID, gen, true, Event{Kind: "cycle", Cycle: n, Trigger: trigger, Tools: tools, Text: resp.Content,
+		Model: resp.Model, Duration: dur, Tokens: tokens})
+}
+
+// commitCycle records a finished cycle and its event in one transaction,
+// fenced by generation.
+func (m *Manager) commitCycle(id string, gen int64, ok bool, ev Event) error {
+	ts := m.now().Format(time.RFC3339Nano)
+	err := m.inTx(func(tx *sql.Tx) error {
+		q := `UPDATE experiments SET cycles = cycles + 1, failures = failures + 1 WHERE id = ? AND generation = ?`
+		if ok {
+			q = `UPDATE experiments SET cycles = cycles + 1, failures = 0 WHERE id = ? AND generation = ?`
 		}
+		res, err := tx.Exec(q, id, gen)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errStale
+		}
+		return insertEvent(tx, id, ev, ts)
+	})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errStale):
+		return errStale
+	default:
+		return fmt.Errorf("%w: %v", ErrPersistence, err)
 	}
-	m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = 0, tokens_used = tokens_used + ?,
-		cost_usd = cost_usd + ?, last_cost_usd = ? WHERE id = ?`, tokens, cost, cost, e.ID)
-	m.event(e.ID, Event{Kind: "cycle", Cycle: n, Trigger: trigger, Tools: tools, Text: resp.Content, Model: resp.Model,
-		Duration: dur, Tokens: tokens})
-	return resp.Usage != nil
 }
 
-func (m *Manager) setStatus(id string, s Status, reason string) error {
-	var ended any
+func (m *Manager) getTx(tx *sql.Tx, id string) (Experiment, error) {
+	return m.scan(tx.QueryRow(`SELECT `+selectCols+` FROM experiments WHERE id = ?`, id))
+}
+
+func (m *Manager) inTx(fn func(*sql.Tx) error) error {
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func endedAt(s Status, ts string) any {
 	if s == Stopped || s == Completed || s == Failed {
-		ended = m.now().Format(time.RFC3339Nano)
+		return ts
 	}
-	_, err := m.db.Exec(`UPDATE experiments SET status = ?, reason = ?, ended_at = COALESCE(?, ended_at) WHERE id = ?`, s, reason, ended, id)
-	return err
+	return nil
 }
 
-func (m *Manager) event(id string, ev Event) {
-	if len(ev.Text) > maxEventText {
-		ev.Text = ev.Text[:maxEventText] + "..."
+func truncate(s string) string {
+	if len(s) > maxEventText {
+		return s[:maxEventText] + "..."
 	}
+	return s
+}
+
+func insertEvent(tx *sql.Tx, id string, ev Event, ts string) error {
+	ev.Text = truncate(ev.Text)
 	tools, _ := json.Marshal(ev.Tools)
 	if ev.Tools == nil {
 		tools = []byte("[]")
 	}
-	m.db.Exec(`INSERT INTO experiment_events (experiment_id, kind, cycle, trigger, tools, text, model, duration_ms, tokens, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ev.Kind, ev.Cycle, ev.Trigger, string(tools), ev.Text, ev.Model, ev.Duration,
-		ev.Tokens, m.now().Format(time.RFC3339Nano))
+	_, err := tx.Exec(`INSERT INTO experiment_events (experiment_id, kind, cycle, trigger, tools, text, model, duration_ms, tokens, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ev.Kind, ev.Cycle, ev.Trigger, string(tools), ev.Text, ev.Model, ev.Duration, ev.Tokens, ts)
+	return err
 }
