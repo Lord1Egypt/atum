@@ -4,9 +4,9 @@
 
 ## 1. Scope
 
-- **The full tracked tree: 4,761 files.**
+- **The full tracked tree: 4,766 files** at the documentation commit `d247674`.
   - 4,413 are the imported strategy library (inventoried and statically scanned, never executed).
-  - 348 are first-party code, configuration and documentation.
+  - 353 are first-party code, configuration and documentation.
 - **The 13 findings of the independent review of PR #4 (A01 to A13).** Each was re-verified against the code at the reviewed base.
 - **New defects** found during the audit.
 - **Security:** dependency, secret, container and configuration scanning with pinned tools.
@@ -38,10 +38,10 @@ Coverage is recorded per file in [REPOSITORY-COVERAGE.json](REPOSITORY-COVERAGE.
 | Classification | Files | Meaning |
 |---|---|---|
 | manually-reviewed-full | 35 | read in full during this audit |
-| manually-reviewed-changed-regions | 40 | changed here; the changed regions and their callers were reviewed, not every line |
+| manually-reviewed-changed-regions | 48 | changed here; the changed regions and their callers were reviewed, not every line |
 | automatically-analyzed | 206 | covered by vet, staticcheck, gosec, govulncheck, the race suite, tsc, Bun tests or Trivy; not read line by line |
 | requirements-read | 8 | RD-002 revisions, AGENTS.md, SECURITY.md |
-| documentation-or-data | 55 | read where relevant |
+| documentation-or-data | 52 | read where relevant |
 | generated-or-lockfile | 4 | integrity checked by the package manager |
 | imported-third-party | 4,413 | strategy library: inventory, licence, hash integrity, duplicate and static pattern checks |
 
