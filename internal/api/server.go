@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -90,8 +91,24 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	// Connect external MCP servers to agent
 	if len(cfg.MCP.Servers) > 0 {
 		mcpManager := mcp.NewClientManager()
+		mcpManager.SetAudit(func(server, tool string, argBytes, resultBytes int, d time.Duration, callErr error) {
+			details := map[string]any{"server": server, "tool": tool, "arg_bytes": argBytes, "result_bytes": resultBytes,
+				"duration_ms": d.Milliseconds(), "ok": callErr == nil}
+			if callErr != nil {
+				details["error"] = callErr.Error()
+			}
+			if audit != nil {
+				if err := audit.Log("agent", "mcp.call", details, ""); err != nil {
+					log.Printf("audit log write failed for MCP call %s/%s: %v", server, tool, err)
+				}
+			}
+		})
 		for _, srv := range cfg.MCP.Servers {
 			if !srv.Enabled {
+				continue
+			}
+			if err := mcpServerAllowed(srv); err != nil {
+				fmt.Printf("MCP server %s: not connected: %v\n", srv.Name, err)
 				continue
 			}
 			var client mcp.Conn
@@ -195,6 +212,18 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 
 	s.router = r
 	return s
+}
+
+// mcpServerAllowed connects an external MCP server only if the operator
+// attested provider-enforced read-only credentials and allowlisted tools.
+func mcpServerAllowed(e config.MCPServerEntry) error {
+	if !e.AttestReadOnly {
+		return fmt.Errorf("attest_read_only is not set: an external server is connected only when its credentials are read-only on the provider side")
+	}
+	if len(e.AllowTools) == 0 {
+		return fmt.Errorf("allow_tools is empty: no tool would be exposed")
+	}
+	return nil
 }
 
 func (s *Server) Router() chi.Router {

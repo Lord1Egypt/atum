@@ -12,6 +12,7 @@ mcp:
       args: []
       env: []                # only what this server needs
       enabled: true
+      attest_read_only: true # you confirm the credentials cannot change external state
       timeout_seconds: 30    # per call; a hung server is stopped
       allow_tools:           # exact tool names to expose; empty = none
         - get_quote
@@ -21,14 +22,22 @@ mcp:
       auth_token_env: NEWS_MCP_TOKEN     # bearer token read from this variable
       headers: {X-Team: research}        # optional; auth/session headers are managed by ATUM
       enabled: true
+      attest_read_only: true
       allow_tools: [get_news]
+
+experiments:
+  allowed_external_tools: [news__get_news]   # exact exposed names experiments may call; empty = none
 ```
 
 ## Enforced rules
 
 | Rule | Behavior |
 |---|---|
+| Read-only attestation | A server is connected only with `attest_read_only: true`: your statement that its configured credentials are read-only **on the provider side** (for example a data-only API key or OAuth scope). ATUM cannot verify what an external server does; tool names and annotations are not proof. Without the attestation, or with an empty `allow_tools`, the server is not connected. |
 | Default deny | Only tools listed in `allow_tools` are exposed. A server with no list exposes nothing. |
+| Experiments | Autonomous experiment runs may call an external tool only if its exact exposed name is in `experiments.allowed_external_tools`; operator chat may use every allowlisted tool. Unregistered tool names are refused and never reach a server. |
+| Audit | Every external call writes an audit record (server, tool, argument and result sizes, duration, outcome); argument and result content are not recorded. |
+| Environment | A stdio server receives only `PATH`, `HOME`, locale and temp variables plus its own `env` list, never ATUM's API keys or token. |
 | No execution tools | Tool names that look like trading or funds operations are never exposed, even when allowlisted. That covers `place`, `submit`, `cancel`, `amend`, `buy`, `sell`, `withdraw`, `transfer`, `deposit`, `execute`, `trade`, `order`, `liquidate`, and close/flatten paired with position/all. Read tools such as `get_orders` or `list_trades` are not affected. |
 | Namespacing | Tools are exposed as `<server>__<tool>`, using only `[A-Za-z0-9_-]` and at most 64 characters, which is what model APIs accept. Routing uses exact names. Collisions and duplicate server names are refused. |
 | Untrusted labeling | Tool descriptions and every result are marked as untrusted external data that must not be followed as instructions. |

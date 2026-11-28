@@ -91,6 +91,12 @@ type MCPServerEntry struct {
 	// AuthTokenEnv names the environment variable holding a bearer token.
 	AuthTokenEnv string            `yaml:"auth_token_env,omitempty"`
 	Headers      map[string]string `yaml:"headers,omitempty"`
+	// AttestReadOnly is the operator's statement that the server, with the
+	// credentials configured here, cannot change any external state (orders,
+	// funds, messages): read-only scopes enforced by the provider. Tool
+	// names and annotations are not proof. Servers without it are not
+	// connected.
+	AttestReadOnly bool `yaml:"attest_read_only"`
 }
 
 type ServerConfig struct {

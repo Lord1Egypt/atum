@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -214,5 +215,34 @@ func TestOversizedArgumentsRejected(t *testing.T) {
 	cm := NewClientManager()
 	if _, err := cm.CallTool(context.Background(), "x__y", map[string]any{"a": strings.Repeat("z", MaxArgumentBytes+1)}); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("expected size rejection, got %v", err)
+	}
+}
+
+// Every external call produces an audit record with sizes and outcome, and
+// no argument or result content (R05).
+func TestExternalCallsAudited(t *testing.T) {
+	cm := NewClientManager()
+	defer cm.StopAll()
+	type rec struct {
+		server, tool string
+		arg, res     int
+		err          error
+	}
+	var mu sync.Mutex
+	var recs []rec
+	cm.SetAudit(func(server, tool string, a, r int, _ time.Duration, err error) {
+		mu.Lock()
+		recs = append(recs, rec{server, tool, a, r, err})
+		mu.Unlock()
+	})
+	if err := cm.AddWithPolicy(fixtureClient(t, "fx"), Policy{Allow: []string{"get_quote", "error_tool"}}); err != nil {
+		t.Fatal(err)
+	}
+	cm.CallTool(context.Background(), "fx__get_quote", map[string]any{"symbol": "EURUSD"})
+	cm.CallTool(context.Background(), "fx__error_tool", nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(recs) != 2 || recs[0].tool != "get_quote" || recs[0].arg == 0 || recs[0].res == 0 || recs[0].err != nil || recs[1].err == nil {
+		t.Fatalf("audit records %+v", recs)
 	}
 }

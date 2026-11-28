@@ -348,7 +348,15 @@ type ClientManager struct {
 	mu      sync.RWMutex
 	clients map[string]Conn
 	routes  map[string]route
+	audit   AuditFunc
 }
+
+// AuditFunc records one external tool call: server, tool, argument and
+// result sizes, duration and error. Content is never recorded.
+type AuditFunc func(server, tool string, argBytes, resultBytes int, d time.Duration, err error)
+
+// SetAudit sets the audit hook (before use).
+func (cm *ClientManager) SetAudit(f AuditFunc) { cm.audit = f }
 
 // NewClientManager creates a new manager.
 func NewClientManager() *ClientManager {
@@ -425,7 +433,8 @@ func (cm *ClientManager) GetAllTools() []Tool {
 // CallTool routes an exposed tool name to its server. Unexposed names fail.
 // The result is labeled as untrusted external data.
 func (cm *ClientManager) CallTool(ctx context.Context, exposed string, args map[string]any) (string, error) {
-	if raw, err := json.Marshal(args); err != nil || len(raw) > MaxArgumentBytes {
+	raw, err := json.Marshal(args)
+	if err != nil || len(raw) > MaxArgumentBytes {
 		return "", fmt.Errorf("mcp %s: arguments must be JSON of at most %d bytes", exposed, MaxArgumentBytes)
 	}
 	cm.mu.RLock()
@@ -434,7 +443,11 @@ func (cm *ClientManager) CallTool(ctx context.Context, exposed string, args map[
 	if !ok {
 		return "", fmt.Errorf("%w: %s", ErrToolNotFound, exposed)
 	}
+	start := time.Now()
 	text, err := r.client.CallTool(ctx, r.tool.Name, args)
+	if cm.audit != nil {
+		cm.audit(r.client.Name(), r.tool.Name, len(raw), len(text), time.Since(start), err)
+	}
 	if err != nil {
 		return "", err
 	}
