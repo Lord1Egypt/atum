@@ -359,14 +359,18 @@ func TestPriceMoveTriggersEarlyCycle(t *testing.T) {
 	if r.calls.Load() < 2 {
 		t.Fatal("price move did not trigger a cycle before the 8 s schedule")
 	}
-	m.Stop(e.ID)
-	events, _ := m.Events(e.ID, 0, 100)
+	// Wait for cycle 2 to be recorded before stopping; stopping mid-cycle
+	// would (correctly) record it as cancelled.
 	var got string
-	for _, ev := range events {
-		if ev.Kind == "cycle" && ev.Cycle == 2 {
-			got = ev.Trigger
+	for end := time.Now().Add(5 * time.Second); got == "" && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		events, _ := m.Events(e.ID, 0, 100)
+		for _, ev := range events {
+			if ev.Kind == "cycle" && ev.Cycle == 2 {
+				got = ev.Trigger
+			}
 		}
 	}
+	m.Stop(e.ID)
 	// Relative to the price observed after the last cycle (10000 or 10050).
 	if !strings.HasPrefix(got, "price_move: BTC/USDT +") || !strings.HasSuffix(got, "since last cycle") {
 		t.Fatalf("trigger %q", got)
