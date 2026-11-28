@@ -236,6 +236,10 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		From:      from,
 		To:        now,
 		Capital:   req.Capital,
+		MakerFee:  backtest.DefaultMakerFee,
+		TakerFee:  backtest.DefaultTakerFee,
+		Slippage:  backtest.DefaultSlippage,
+		TradeSize: backtest.DefaultTradeSize(req.Capital, candles),
 	}, candles, strat)
 	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"backtest run: %s"}`, err), http.StatusInternalServerError)

@@ -2341,12 +2341,7 @@ func handleBacktest(args []string) error {
 		fmt.Printf("Strategy: %s\n", *strategyName)
 	}
 
-	// Determine trade size based on capital and first candle price
-	tradeSize := 0.0
-	if len(candles) > 0 && candles[0].Close > 0 {
-		// Use 10% of capital per trade
-		tradeSize = (*capital * 0.10) / candles[0].Close
-	}
+	tradeSize := backtest.DefaultTradeSize(*capital, candles)
 
 	// Create Engine with EventBus and run backtest
 	bus := engine.NewEventBus()
@@ -2358,9 +2353,9 @@ func handleBacktest(args []string) error {
 		From:      from,
 		To:        to,
 		Capital:   *capital,
-		MakerFee:  0.001,
-		TakerFee:  0.001,
-		Slippage:  0.0005,
+		MakerFee:  backtest.DefaultMakerFee,
+		TakerFee:  backtest.DefaultTakerFee,
+		Slippage:  backtest.DefaultSlippage,
 		TradeSize: tradeSize,
 	}
 

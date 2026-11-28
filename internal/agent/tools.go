@@ -759,11 +759,7 @@ func (tr *ToolRegistry) execBacktest(ctx context.Context, call ToolCall) ToolRes
 		strat = backtest.GetBuiltinStrategy(strategyName)
 	}
 
-	// Determine trade size (10% of capital)
-	tradeSize := 0.0
-	if candles[0].Close > 0 {
-		tradeSize = (capital * 0.10) / candles[0].Close
-	}
+	tradeSize := backtest.DefaultTradeSize(capital, candles)
 
 	// Run backtest
 	eng := &backtest.Engine{Bus: tr.bus}
@@ -773,9 +769,9 @@ func (tr *ToolRegistry) execBacktest(ctx context.Context, call ToolCall) ToolRes
 		From:      from,
 		To:        to,
 		Capital:   capital,
-		MakerFee:  0.001,
-		TakerFee:  0.001,
-		Slippage:  0.0005,
+		MakerFee:  backtest.DefaultMakerFee,
+		TakerFee:  backtest.DefaultTakerFee,
+		Slippage:  backtest.DefaultSlippage,
 		TradeSize: tradeSize,
 	}
 

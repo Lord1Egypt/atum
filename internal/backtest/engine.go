@@ -22,17 +22,40 @@ type BacktestConfig struct {
 	TradeSize float64 // fixed size per trade (units)
 }
 
+// FillTiming describes when signals are executed. A signal computed from a
+// closed bar fills at the next bar's open; a signal on the final bar is not
+// filled. Stops and targets are checked against each bar's low/high, gaps fill
+// at the open, and when both levels fall inside one bar the stop is assumed to
+// trigger first.
+const FillTiming = "next_bar_open; stops intrabar low/high, stop-first, gap at open"
+
+// Default cost assumptions shared by every backtest entry point.
+const (
+	DefaultMakerFee = 0.001
+	DefaultTakerFee = 0.001
+	DefaultSlippage = 0.0005
+)
+
+// DefaultTradeSize sizes each trade at 10% of capital at the first close.
+func DefaultTradeSize(capital float64, candles []adapter.Candle) float64 {
+	if len(candles) == 0 || candles[0].Close <= 0 {
+		return 0
+	}
+	return capital * 0.10 / candles[0].Close
+}
+
 // BacktestResult holds the output of a completed backtest.
 type BacktestResult struct {
-	Symbol, Timeframe, Period     string
-	Capital, FinalEquity          float64
-	TotalPnL, TotalReturn        float64 // TotalReturn in percentage
+	Symbol, Timeframe, Period        string
+	Capital, FinalEquity             float64
+	TotalPnL, TotalReturn            float64 // TotalReturn in percentage
 	TotalTrades, WinCount, LossCount int
-	WinRate, AvgWin, AvgLoss     float64
-	ProfitFactor                 float64
-	MaxDrawdown, SharpeRatio     float64
-	Trades                       []TradeRecord
-	EquityCurve                  []EquityPoint
+	WinRate, AvgWin, AvgLoss         float64
+	ProfitFactor                     float64
+	MaxDrawdown, SharpeRatio         float64
+	FillTiming                       string
+	Trades                           []TradeRecord
+	EquityCurve                      []EquityPoint
 }
 
 // EquityPoint records portfolio equity at a specific time.
@@ -57,6 +80,7 @@ func (e *Engine) Run(ctx context.Context, cfg BacktestConfig, candles []adapter.
 	equityCurve := make([]EquityPoint, 0, len(candles))
 	total := len(candles)
 
+	var pending *BacktestSignal
 	for i, candle := range candles {
 		// Check context cancellation
 		select {
@@ -65,40 +89,24 @@ func (e *Engine) Run(ctx context.Context, cfg BacktestConfig, candles []adapter.
 		default:
 		}
 
-		currentPrice := candle.Close
+		// Execute the previous bar's signal at this bar's open.
+		if pending != nil {
+			e.execute(cfg, portfolio, pending, candle.Open, candle.Timestamp)
+			pending = nil
+		}
 
-		// Tick: check SL/TP
-		portfolio.Tick(currentPrice, candle.Timestamp)
+		// Stops and targets, including those of a position opened at this open.
+		portfolio.TickBar(candle)
 
-		// Feed candle window up to current index to strategy
-		window := candles[:i+1]
-		signal := strat.Evaluate(cfg.Symbol, window)
-
-		// Process signal
-		if signal != nil {
-			switch signal.Action {
-			case ActionBuy:
-				// Only open if no existing position
-				if len(portfolio.Positions) == 0 {
-					err := portfolio.OpenPosition(cfg.Symbol, SideLong, cfg.TradeSize, currentPrice, candle.Timestamp)
-					if err == nil && (signal.StopLoss > 0 || signal.TakeProfit > 0) {
-						// Set SL/TP on the newly opened position
-						idx := len(portfolio.Positions) - 1
-						if signal.StopLoss > 0 {
-							portfolio.Positions[idx].StopLoss = signal.StopLoss
-						}
-						if signal.TakeProfit > 0 {
-							portfolio.Positions[idx].TakeProfit = signal.TakeProfit
-						}
-					}
-				}
-			case ActionSell:
-				// Close all long positions
-				for len(portfolio.Positions) > 0 {
-					portfolio.ClosePosition(0, currentPrice, candle.Timestamp)
-				}
+		// Decide on the closed bar; the decision fills on the next bar.
+		if i < total-1 {
+			if signal := strat.Evaluate(cfg.Symbol, candles[:i+1]); signal != nil &&
+				(signal.Action == ActionBuy || signal.Action == ActionSell) {
+				pending = signal
 			}
 		}
+
+		currentPrice := candle.Close
 
 		// Record equity point
 		equity := portfolio.Equity(currentPrice)
@@ -130,19 +138,41 @@ func (e *Engine) Run(ctx context.Context, cfg BacktestConfig, candles []adapter.
 
 	// Calculate metrics
 	result := e.buildResult(cfg, portfolio, equityCurve)
+	result.FillTiming = FillTiming
 
 	// Emit complete event
 	e.publishEvent("backtest.complete", map[string]any{
 		"symbol":       result.Symbol,
 		"total_pnl":    result.TotalPnL,
-		"total_return":  result.TotalReturn,
-		"total_trades":  result.TotalTrades,
+		"total_return": result.TotalReturn,
+		"total_trades": result.TotalTrades,
 		"win_rate":     result.WinRate,
 		"max_drawdown": result.MaxDrawdown,
 		"sharpe_ratio": result.SharpeRatio,
 	})
 
 	return result, nil
+}
+
+// execute applies a signal at the given fill price.
+func (e *Engine) execute(cfg BacktestConfig, portfolio *Portfolio, signal *BacktestSignal, price float64, at time.Time) {
+	switch signal.Action {
+	case ActionBuy:
+		// Only open if no existing position
+		if len(portfolio.Positions) == 0 {
+			err := portfolio.OpenPosition(cfg.Symbol, SideLong, cfg.TradeSize, price, at)
+			if err == nil {
+				idx := len(portfolio.Positions) - 1
+				portfolio.Positions[idx].StopLoss = signal.StopLoss
+				portfolio.Positions[idx].TakeProfit = signal.TakeProfit
+			}
+		}
+	case ActionSell:
+		// Close all long positions
+		for len(portfolio.Positions) > 0 {
+			portfolio.ClosePosition(0, price, at)
+		}
+	}
 }
 
 // publishEvent emits an event via Bus if it is non-nil.
