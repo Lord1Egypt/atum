@@ -65,7 +65,13 @@ done
 [ "${N:-0}" -ge 1 ] || fail "no autonomous cycle"
 curl -s -H "$AUTH" -X POST "$BASE/api/v1/experiments/$EXP/stop" | grep -q '"stopped"' || fail "stop experiment"
 
+curl -s -H "$AUTH" "$BASE/api/v1/accounts" | python3 -c '
+import json,sys; a=json.load(sys.stdin)
+assert len(a) == 1 and a[0]["reconciled"] and a[0]["fictional"], a' || fail "accounts API"
+ACCT=$(curl -s -H "$AUTH" "$BASE/api/v1/accounts" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')
+curl -s -H "$AUTH" "$BASE/api/v1/accounts/$ACCT/orders?format=csv" | head -1 | grep -q "^order_id," || fail "orders CSV export"
+
 dc exec -T atum atum backup /var/lib/atum/backups/smoke.db | grep -q "integrity ok" || fail "backup"
 if dc logs atum 2>&1 | grep -qF "$TOKEN"; then fail "token found in logs"; fi
 
-echo "PASS: offline smoke (health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, backup, no token in logs)"
+echo "PASS: offline smoke (health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, accounts and CSV export, backup, no token in logs)"

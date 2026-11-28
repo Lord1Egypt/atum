@@ -100,4 +100,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | G0-14, RD2-008 | Sub-agent insights go to the chat agent's prompt (stable order, age shown, stale ones dropped after 30 min, capped at 1500 characters, labeled as hypotheses); the unused builder is removed; the portfolio snapshot covers all connected venues (fictional first, up to 5) instead of one picked by random map order | `claude/g5c-subagent-insights` (#14) | `TestSubAgentInsightsInPrompt`, `TestPortfolioSnapshotCoversAllVenues` |
 
+| part of G5-D | Read-only accounts API: exact balances, cost basis, live reconciliation; order history in JSON and formula-safe CSV export | `claude/g5d-accounts-api` (#15) | `TestAccountsAPI`, Docker smoke |
+
 Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

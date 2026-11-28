@@ -20,6 +20,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/Lord1Egypt/atum/internal/experiment"
+	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/mcp"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/risk"
@@ -38,6 +39,7 @@ type Server struct {
 	agentMgr    *subagent.AgentManager
 	ag          *agent.Agent
 	experiments *experiment.Manager
+	ledger      *ledger.Store
 }
 
 // Agent returns the chat agent, which also runs experiment cycles.
@@ -148,6 +150,9 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 
 		// Autonomous experiments
 		s.routeExperiments(r)
+
+		// Fictional accounts (read-only)
+		s.routeAccounts(r)
 	})
 
 	// WebSocket endpoint

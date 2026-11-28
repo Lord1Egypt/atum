@@ -101,6 +101,11 @@ Orders still go only to the virtual account and are priced at that exchange's ob
 
 Never use `docker compose down -v` as a routine command: `-v` deletes the volume, including every fictional account and its history.
 
+### Fictional accounts and report export
+
+- `GET /api/v1/accounts` lists each fictional account. Exact decimal balances are given as strings, cost basis per instrument is included, and every request runs a live ledger reconciliation (`reconciled`, and `reconcile_error` if a balance does not match its ledger entries).
+- `GET /api/v1/accounts/{id}/orders` returns the fill history; add `?format=csv` for a spreadsheet export. Cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets cannot run them as formulas.
+
 ### Backup
 
 ```bash

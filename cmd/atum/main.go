@@ -247,12 +247,14 @@ func serve() error {
 		}
 	}
 
+	var ledgerStore *ledger.Store
 	if cfg.Virtual.Enabled {
-		venue, err := openVirtualVenue(db, cfg.Virtual, adapters)
+		venue, store, err := openVirtualVenue(db, cfg.Virtual, adapters)
 		if err != nil {
 			return fmt.Errorf("virtual account: %w", err)
 		}
 		adapters[venue.Name()] = venue
+		ledgerStore = store
 	}
 
 	// Initialize risk engine
@@ -386,6 +388,9 @@ func serve() error {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := api.NewServer(cfg, bus, memStore, auditLog, adapters, riskEngine, db)
 	srv.SetAgentManager(agentMgr)
+	if ledgerStore != nil {
+		srv.SetLedger(ledgerStore)
+	}
 
 	expMgr, err := experiment.NewManager(db, srv.Agent(), func(name string) bool {
 		adp, ok := adapters[name]
@@ -662,24 +667,24 @@ func backupDatabase(args []string) error {
 
 // openVirtualVenue opens (or creates once) the configured fictional account
 // and binds it to its read-only quote source.
-func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]adapter.TradingAdapter) (*ledger.Venue, error) {
+func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]adapter.TradingAdapter) (*ledger.Venue, *ledger.Store, error) {
 	if _, clash := adapters[vc.Account]; clash {
-		return nil, fmt.Errorf("account name %q collides with a configured exchange", vc.Account)
+		return nil, nil, fmt.Errorf("account name %q collides with a configured exchange", vc.Account)
 	}
 	store, err := ledger.NewStore(db)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx := context.Background()
 	acct, err := store.AccountByName(ctx, vc.Account)
 	if errors.Is(err, ledger.ErrAccountNotFound) {
 		initial, perr := ledger.ParseUnits(vc.InitialBalance)
 		if perr != nil {
-			return nil, fmt.Errorf("virtual.initial_balance: %w", perr)
+			return nil, nil, fmt.Errorf("virtual.initial_balance: %w", perr)
 		}
 		fee, perr := ledger.ParseUnits(vc.FeeRate)
 		if perr != nil {
-			return nil, fmt.Errorf("virtual.fee_rate: %w", perr)
+			return nil, nil, fmt.Errorf("virtual.fee_rate: %w", perr)
 		}
 		acct, err = store.CreateAccount(ctx, vc.Account, vc.QuoteAsset, initial, fee)
 		if err == nil {
@@ -687,10 +692,10 @@ func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]a
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := store.Reconcile(ctx, acct.ID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var quotes ledger.QuoteSource
@@ -698,14 +703,14 @@ func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]a
 		sc := vc.Synthetic
 		syn, err := ledger.NewSyntheticQuotes(sc.Seed, time.Duration(sc.IntervalSeconds)*time.Second, sc.SpreadBps, sc.Volatility, sc.Symbols)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		quotes = syn
 		fmt.Printf("Quotes: SYNTHETIC deterministic random walk (seed %d) for %v; not market data\n", sc.Seed, syn.Symbols())
 	} else if vc.QuoteSource != "" {
 		src, ok := adapters[vc.QuoteSource]
 		if !ok {
-			return nil, fmt.Errorf("virtual.quote_source %q is not a configured exchange", vc.QuoteSource)
+			return nil, nil, fmt.Errorf("virtual.quote_source %q is not a configured exchange", vc.QuoteSource)
 		}
 		quotes = src
 	}
@@ -716,7 +721,7 @@ func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]a
 		source = "none (orders will be rejected until a quote source is configured)"
 	}
 	fmt.Printf("Virtual venue: %s (fictional orders only), quotes: %s\n", acct.Name, source)
-	return venue, nil
+	return venue, store, nil
 }
 
 // extractInsight pulls the most relevant text from a sub-agent event for
