@@ -38,6 +38,9 @@ func (a *Agent) runMock(ctx context.Context, model string, messages []Message) (
 	if symbol == "" {
 		return nil, fmt.Errorf("mock provider: agent.watchlist is empty")
 	}
+	if sc, ok := ScopeFrom(ctx); ok && len(sc.Symbols) > 0 {
+		venue, symbol = sc.Venue, sc.Symbols[0]
+	}
 
 	run := mockRunSeq.Add(1)
 	var used []ToolCall

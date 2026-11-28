@@ -296,6 +296,13 @@ var builtinTools = map[string]bool{
 
 // Execute runs a tool and returns the result.
 func (tr *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolResult {
+	if s, ok := ScopeFrom(ctx); ok {
+		scoped, err := tr.applyScope(s, call)
+		if err != nil {
+			return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+		}
+		call = scoped
+	}
 	switch call.Name {
 	case "get_price":
 		return tr.execGetPrice(ctx, call)

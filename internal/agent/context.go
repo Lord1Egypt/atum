@@ -111,12 +111,19 @@ func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 
 `)
 
-	// Add connected exchanges
+	scope, scoped := ScopeFrom(ctx)
+
+	// Add connected exchanges. A scoped run sees its own account and the
+	// read-only external venues, never other fictional accounts.
 	b.WriteString("## Connected Exchanges\n")
 	if len(cb.adapters) == 0 {
 		b.WriteString("No exchanges configured. User needs to run: atum exchange add binance\n")
 	} else {
-		for name, adp := range cb.adapters {
+		for _, name := range sortedKeys(cb.adapters) {
+			adp := cb.adapters[name]
+			if scoped && execution.IsVirtual(adp) && name != scope.Venue {
+				continue
+			}
 			status := "disconnected"
 			if adp.IsConnected() {
 				status = "connected"
@@ -152,14 +159,21 @@ func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 	cb.addPortfolioSnapshot(ctx, &b)
 
 	// Add watchlist
-	if len(cb.cfg.Agent.Watchlist) > 0 {
+	watchlist := cb.cfg.Agent.Watchlist
+	if scoped {
+		watchlist = scope.Symbols
+	}
+	if len(watchlist) > 0 {
 		b.WriteString("## Watchlist\n")
-		b.WriteString(strings.Join(cb.cfg.Agent.Watchlist, ", "))
+		b.WriteString(strings.Join(watchlist, ", "))
 		b.WriteString("\n\n")
 	}
 
-	// Add learned rules from memory
-	cb.addMemoryContext(&b)
+	// Global trade memory belongs to interactive use; a scoped experiment
+	// run only sees its own account and its own event history.
+	if !scoped {
+		cb.addMemoryContext(&b)
+	}
 
 	// Add sub-agent insights
 	cb.writeInsights(&b)
@@ -180,9 +194,13 @@ func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.B
 	sort.SliceStable(names, func(i, j int) bool {
 		return execution.IsVirtual(cb.adapters[names[i]]) && !execution.IsVirtual(cb.adapters[names[j]])
 	})
+	scope, scoped := ScopeFrom(ctx)
 	shown := 0
 	for _, name := range names {
 		adp := cb.adapters[name]
+		if scoped && name != scope.Venue {
+			continue // account-sensitive: only the run's own account
+		}
 		if !adp.IsConnected() || shown >= maxSnapshotVenues {
 			continue
 		}
