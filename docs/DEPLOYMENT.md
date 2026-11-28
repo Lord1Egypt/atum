@@ -83,6 +83,22 @@ secrets:
     file: ./secrets/atum_token   # keep out of git; chmod 600
 ```
 
+### Several fictional accounts
+
+To give independent agents or experiments their own accounts, list them in your mounted YAML. Each becomes its own virtual venue with an isolated ledger, and all share the read-only quote source:
+
+```yaml
+virtual:
+  enabled: true
+  quote_source: synthetic
+  accounts:
+    - {name: agent-01, initial_balance: "10000"}
+    - {name: agent-02, initial_balance: "10000"}
+    - {name: agent-03, initial_balance: "5000", fee_rate: "0.0005"}
+```
+
+Names may use letters, digits, `-` and `_` (at most 40 characters, at most 50 accounts). Balances apply only when an account is first created; restarting with changed values never resets an existing account.
+
 ### Using real market prices (read-only)
 
 1. Add a read-only market-data exchange to your mounted YAML, for example a Binance entry without trading keys.

@@ -46,6 +46,18 @@ type VirtualConfig struct {
 	// means no quotes, so every virtual order is rejected.
 	QuoteSource string          `yaml:"quote_source"`
 	Synthetic   SyntheticConfig `yaml:"synthetic"`
+	// Accounts lists several independent fictional accounts, each its own
+	// venue (for example one per agent). Empty means the single account above.
+	Accounts []VirtualAccount `yaml:"accounts"`
+}
+
+// VirtualAccount is one fictional account; empty fields inherit the
+// single-account defaults.
+type VirtualAccount struct {
+	Name           string `yaml:"name"`
+	QuoteAsset     string `yaml:"quote_asset"`
+	InitialBalance string `yaml:"initial_balance"`
+	FeeRate        string `yaml:"fee_rate"`
 }
 
 // SyntheticConfig parameterizes the offline synthetic quote generator.
