@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -26,6 +28,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/risk"
 	"github.com/Lord1Egypt/atum/internal/security"
@@ -228,6 +231,14 @@ func serve() error {
 			adapters["bybit"] = ba
 			fmt.Printf("Exchange: bybit loaded\n")
 		}
+	}
+
+	if cfg.Virtual.Enabled {
+		venue, err := openVirtualVenue(db, cfg.Virtual, adapters)
+		if err != nil {
+			return fmt.Errorf("virtual account: %w", err)
+		}
+		adapters[venue.Name()] = venue
 	}
 
 	// Initialize risk engine
@@ -512,6 +523,57 @@ func serve() error {
 
 	fmt.Println("Goodbye!")
 	return nil
+}
+
+// openVirtualVenue opens (or creates once) the configured fictional account
+// and binds it to its read-only quote source.
+func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]adapter.TradingAdapter) (*ledger.Venue, error) {
+	if _, clash := adapters[vc.Account]; clash {
+		return nil, fmt.Errorf("account name %q collides with a configured exchange", vc.Account)
+	}
+	store, err := ledger.NewStore(db)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	acct, err := store.AccountByName(ctx, vc.Account)
+	if errors.Is(err, ledger.ErrAccountNotFound) {
+		initial, perr := ledger.ParseUnits(vc.InitialBalance)
+		if perr != nil {
+			return nil, fmt.Errorf("virtual.initial_balance: %w", perr)
+		}
+		fee, perr := ledger.ParseUnits(vc.FeeRate)
+		if perr != nil {
+			return nil, fmt.Errorf("virtual.fee_rate: %w", perr)
+		}
+		acct, err = store.CreateAccount(ctx, vc.Account, vc.QuoteAsset, initial, fee)
+		if err == nil {
+			fmt.Printf("Virtual account %q created with %s %s fictional capital\n", acct.Name, initial, acct.QuoteAsset)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Reconcile(ctx, acct.ID); err != nil {
+		return nil, err
+	}
+
+	var quotes ledger.QuoteSource
+	if vc.QuoteSource != "" {
+		src, ok := adapters[vc.QuoteSource]
+		if !ok {
+			return nil, fmt.Errorf("virtual.quote_source %q is not a configured exchange", vc.QuoteSource)
+		}
+		quotes = src
+	}
+	venue := ledger.NewVenue(store, acct, quotes)
+	venue.Connect(ctx)
+	source := vc.QuoteSource
+	if source == "" {
+		source = "none (orders will be rejected until a quote source is configured)"
+	}
+	fmt.Printf("Virtual venue: %s (fictional orders only), quotes: %s\n", acct.Name, source)
+	return venue, nil
 }
 
 // extractInsight pulls the most relevant text from a sub-agent event for

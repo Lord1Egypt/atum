@@ -57,17 +57,20 @@ type OrderBook struct {
 }
 
 type Order struct {
-	ID        string      `json:"id"`
-	Symbol    string      `json:"symbol"`
-	Side      Side        `json:"side"`
-	Type      OrderType   `json:"type"`
-	Price     float64     `json:"price,omitempty"`
-	Size      float64     `json:"size"`
-	Status    OrderStatus `json:"status"`
-	Exchange  string      `json:"exchange"`
-	FilledAt  float64     `json:"filled_at,omitempty"`
-	Fee       float64     `json:"fee,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
+	ID string `json:"id"`
+	// ClientOrderID is a caller-chosen idempotency key. Virtual venues return
+	// the original fill when it is repeated instead of filling again.
+	ClientOrderID string      `json:"client_order_id,omitempty"`
+	Symbol        string      `json:"symbol"`
+	Side          Side        `json:"side"`
+	Type          OrderType   `json:"type"`
+	Price         float64     `json:"price,omitempty"`
+	Size          float64     `json:"size"`
+	Status        OrderStatus `json:"status"`
+	Exchange      string      `json:"exchange"`
+	FilledAt      float64     `json:"filled_at,omitempty"`
+	Fee           float64     `json:"fee,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
 }
 
 type Position struct {

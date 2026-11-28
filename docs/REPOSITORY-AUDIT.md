@@ -65,3 +65,17 @@ G1 must pass before any autonomous virtual mutation is enabled (RD-002 §12).
 5. **G1-e: persistent virtual ledger.** Fixed-point amounts, SQLite tables for accounts, orders, fills and ledger, idempotency keys and per-account isolation. Tests cover G0-07 and RD2-013.
 
 After G1 comes G2: Docker, `.env.example` and the offline fixture demo.
+
+## 5. Disposition (updated as fixes land)
+
+Each fix is a separate stacked pull request on the Gitea development repository. None is merged; every one needs independent review (Codex) and a maintainer decision.
+
+| Finding | Fix | Branch / PR | Evidence |
+|---|---|---|---|
+| G0-01, G0-02, G0-03, G0-08 | `internal/execution.Gateway`: virtual-only routing that fails closed, with real balances only | `claude/g1a-execution-boundary` (#2) | `internal/execution/gateway_test.go`, `internal/agent/tools_test.go`, MCP/GraphQL unsupported tests |
+| G0-04, G0-05, G0-06 | Simulator bid/ask, fees, holdings check, MARKET-only | `claude/g1b-simulator-accounting` (#3) | `internal/adapter/simulation/simulation_test.go` |
+| G0-09 | Bearer token, origin allowlist, query-free logs | `claude/g1c-api-auth` (#4) | `internal/api/auth_test.go`, `internal/security/authtoken_test.go`, real-binary smoke |
+| G0-10, G0-11, G0-21 | Next-bar-open fills, intrabar stops, shared cost model | `claude/g1d-backtest-causality` (#5) | `internal/backtest/causality_test.go` |
+| G0-07, RD2-013 | Persistent fixed-point ledger (`internal/ledger`), versioned migrations, idempotent fills, reconciliation; `serve` registers the configured virtual account | `claude/g1e-persistent-ledger` (#6) | `internal/ledger/ledger_test.go`, real-binary restart smoke |
+
+Still open after G1-e: G0-12 to G0-18 and G0-20 belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

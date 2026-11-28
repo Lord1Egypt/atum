@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"github.com/Lord1Egypt/atum/internal/execution"
 	"net/http"
 	"strconv"
 )
@@ -215,6 +216,7 @@ func (s *Server) handleListExchanges(w http.ResponseWriter, r *http.Request) {
 		exchanges = append(exchanges, map[string]any{
 			"name":      name,
 			"connected": adp.IsConnected(),
+			"virtual":   execution.IsVirtual(adp),
 			"caps":      adp.Capabilities(),
 		})
 	}

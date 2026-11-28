@@ -18,6 +18,21 @@ type Config struct {
 	Agent         AgentConfig         `yaml:"agent"`
 	MCP           MCPConfig           `yaml:"mcp"`
 	Notifications NotificationsConfig `yaml:"notifications"`
+	Virtual       VirtualConfig       `yaml:"virtual"`
+}
+
+// VirtualConfig describes the persistent ATUM-owned fictional account that
+// receives the agent's orders. InitialBalance is applied only when the
+// account is first created; later changes never reset an existing account.
+type VirtualConfig struct {
+	Enabled        bool   `yaml:"enabled"`
+	Account        string `yaml:"account"`
+	QuoteAsset     string `yaml:"quote_asset"`
+	InitialBalance string `yaml:"initial_balance"`
+	FeeRate        string `yaml:"fee_rate"`
+	// QuoteSource names a configured exchange used as read-only price feed.
+	// Empty means no quotes, so every virtual order is rejected.
+	QuoteSource string `yaml:"quote_source"`
 }
 
 type MCPConfig struct {
@@ -179,6 +194,10 @@ type AlertsConfig struct {
 func defaultConfig() *Config {
 	return &Config{
 		Server:   ServerConfig{Host: "127.0.0.1", Port: 9090, AllowedOrigins: DefaultAllowedOrigins},
+		Virtual: VirtualConfig{
+			Enabled: true, Account: "paper", QuoteAsset: "USDT",
+			InitialBalance: "10000", FeeRate: "0.001",
+		},
 		Database: DatabaseConfig{Path: "data/atum.db"},
 		Vault:    VaultConfig{Path: "data/vault.enc"},
 		Risk: RiskConfig{

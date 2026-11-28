@@ -1,0 +1,355 @@
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Lord1Egypt/atum/internal/adapter"
+	"github.com/Lord1Egypt/atum/internal/database"
+	"github.com/Lord1Egypt/atum/internal/execution"
+	"github.com/Lord1Egypt/atum/internal/risk"
+)
+
+func u(t *testing.T, s string) Units {
+	t.Helper()
+	v, err := ParseUnits(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestUnitsParseAndFormat(t *testing.T) {
+	for in, want := range map[string]string{
+		"0": "0", "1": "1", "1.5": "1.5", "-2.25": "-2.25", "0.00000001": "0.00000001",
+		"67000.12345678": "67000.12345678", ".5": "0.5", "10.10": "10.1",
+	} {
+		v, err := ParseUnits(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if v.String() != want {
+			t.Errorf("%s -> %s, want %s", in, v, want)
+		}
+	}
+	for _, bad := range []string{"", "1.123456789", "abc", "1e5", "1..2", "--1", "92233720369"} {
+		if _, err := ParseUnits(bad); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+	if _, err := FromFloat(math.NaN()); err == nil {
+		t.Error("NaN must be rejected")
+	}
+	if v, _ := FromFloat(0.1); v != 10_000_000 {
+		t.Errorf("FromFloat(0.1) = %d", v)
+	}
+}
+
+func TestMulRoundingNeverCreatesMoney(t *testing.T) {
+	a, b := u(t, "0.00000001"), u(t, "0.5")
+	if got, _ := Mul(a, b, RoundUp); got != 1 {
+		t.Errorf("round up: %d", got)
+	}
+	if got, _ := Mul(a, b, RoundDown); got != 0 {
+		t.Errorf("round down: %d", got)
+	}
+	if got, _ := Mul(u(t, "3"), u(t, "1.1"), RoundDown); got.String() != "3.3" {
+		t.Errorf("exact product: %s", got)
+	}
+	if _, err := Mul(u(t, "90000000000"), u(t, "90000000000"), RoundDown); !errors.Is(err, ErrPrecision) {
+		t.Errorf("overflow: %v", err)
+	}
+}
+
+func openStore(t *testing.T, path string) (*Store, *sql.DB) {
+	t.Helper()
+	db, err := database.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, db
+}
+
+func newAccount(t *testing.T, s *Store, name, capital, fee string) Account {
+	t.Helper()
+	a, err := s.CreateAccount(context.Background(), name, "USDT", u(t, capital), u(t, fee))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func cash(t *testing.T, s *Store, id string) Units {
+	t.Helper()
+	bals, err := s.Balances(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bals {
+		if b.Asset == "USDT" {
+			return b.Amount
+		}
+	}
+	return 0
+}
+
+func fill(s *Store, id, client string, side Side, qty, price Units) (Order, bool, error) {
+	return s.Fill(context.Background(), FillRequest{AccountID: id, ClientOrderID: client, Symbol: "BTC/USDT",
+		Side: side, Quantity: qty, Price: price, QuoteTime: time.Now()})
+}
+
+func TestFillBuySellFeesAndCostBasis(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "10000", "0.001")
+
+	if _, _, err := fill(s, a.ID, "", Buy, u(t, "0.1"), u(t, "60000")); err != nil {
+		t.Fatal(err)
+	}
+	// 6000 notional + 6 fee.
+	if got := cash(t, s, a.ID).String(); got != "3994" {
+		t.Fatalf("cash after buy %s", got)
+	}
+	o, _, err := fill(s, a.ID, "", Sell, u(t, "0.04"), u(t, "65000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Fee.String() != "2.6" {
+		t.Fatalf("sell fee %s", o.Fee)
+	}
+	// +2600 notional - 2.6 fee.
+	if got := cash(t, s, a.ID).String(); got != "6591.4" {
+		t.Fatalf("cash after sell %s", got)
+	}
+	bals, _ := s.Balances(context.Background(), a.ID)
+	var held Balance
+	for _, b := range bals {
+		if b.Asset == "BTC/USDT" {
+			held = b
+		}
+	}
+	// 60% of the position remains, with 60% of the 6000 cost basis.
+	if held.Amount.String() != "0.06" || held.Cost.String() != "3600" {
+		t.Fatalf("holding %s cost %s", held.Amount, held.Cost)
+	}
+	if err := s.Reconcile(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFillRejectionsLeaveStateUnchanged(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "100", "0.01")
+
+	if _, _, err := fill(s, a.ID, "", Buy, u(t, "1"), u(t, "100")); !errors.Is(err, ErrInsufficientFunds) {
+		t.Fatalf("fee must be covered: %v", err)
+	}
+	if _, _, err := fill(s, a.ID, "", Sell, u(t, "1"), u(t, "100")); !errors.Is(err, ErrInsufficientHold) {
+		t.Fatalf("sell without holdings: %v", err)
+	}
+	_, _, err := s.Fill(context.Background(), FillRequest{AccountID: a.ID, Symbol: "ETH/BTC", Side: Buy,
+		Quantity: u(t, "1"), Price: u(t, "1"), QuoteTime: time.Now()})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("foreign quote asset: %v", err)
+	}
+	if _, _, err := fill(s, "missing", "", Buy, u(t, "1"), u(t, "1")); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("unknown account: %v", err)
+	}
+	for _, bad := range []FillRequest{
+		{AccountID: a.ID, Symbol: "BTC/USDT", Side: Buy, Quantity: 0, Price: 1, QuoteTime: time.Now()},
+		{AccountID: a.ID, Symbol: "BTC/USDT", Side: Buy, Quantity: 1, Price: -1, QuoteTime: time.Now()},
+		{AccountID: a.ID, Symbol: "BTC/USDT", Side: "HOLD", Quantity: 1, Price: 1, QuoteTime: time.Now()},
+		{AccountID: a.ID, Symbol: "BTC/USDT", Side: Buy, Quantity: 1, Price: 1},
+	} {
+		if _, _, err := s.Fill(context.Background(), bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	if got := cash(t, s, a.ID).String(); got != "100" {
+		t.Fatalf("cash changed to %s", got)
+	}
+	if orders, _ := s.Orders(context.Background(), a.ID); len(orders) != 0 {
+		t.Fatalf("rejected fills recorded orders: %+v", orders)
+	}
+	if err := s.Reconcile(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFillIdempotentByClientOrderID(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "1000", "0")
+
+	first, dup, err := fill(s, a.ID, "call-1", Buy, u(t, "1"), u(t, "100"))
+	if err != nil || dup {
+		t.Fatalf("first: %v dup=%v", err, dup)
+	}
+	again, dup, err := fill(s, a.ID, "call-1", Buy, u(t, "1"), u(t, "100"))
+	if err != nil || !dup || again.ID != first.ID {
+		t.Fatalf("replay: %v dup=%v id %s vs %s", err, dup, again.ID, first.ID)
+	}
+	if got := cash(t, s, a.ID).String(); got != "900" {
+		t.Fatalf("replay filled twice: cash %s", got)
+	}
+	// The same client ID on another account is independent.
+	b := newAccount(t, s, "other", "1000", "0")
+	if _, dup, err := fill(s, b.ID, "call-1", Buy, u(t, "1"), u(t, "100")); err != nil || dup {
+		t.Fatalf("other account: %v dup=%v", err, dup)
+	}
+}
+
+func TestStatePersistsAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	s, db := openStore(t, path)
+	a := newAccount(t, s, "paper", "5000", "0.001")
+	if _, _, err := fill(s, a.ID, "x", Buy, u(t, "0.5"), u(t, "1000")); err != nil {
+		t.Fatal(err)
+	}
+	before := cash(t, s, a.ID)
+	db.Close()
+
+	s2, db2 := openStore(t, path)
+	defer db2.Close()
+	got, err := s2.AccountByName(context.Background(), "paper")
+	if err != nil || got.ID != a.ID || got.FeeRate != a.FeeRate {
+		t.Fatalf("account after restart: %+v %v", got, err)
+	}
+	if after := cash(t, s2, a.ID); after != before {
+		t.Fatalf("cash %s after restart, was %s", after, before)
+	}
+	if _, dup, _ := fill(s2, a.ID, "x", Buy, u(t, "0.5"), u(t, "1000")); !dup {
+		t.Fatal("idempotency key must survive restart")
+	}
+	if err := s2.Reconcile(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db2); err != nil {
+		t.Fatalf("re-running migrations must be a no-op: %v", err)
+	}
+}
+
+// Conservation: at a single price with no fee, cash plus holdings valued at
+// that price never exceeds initial capital, and falls short by at most one
+// unit (1e-8) per fill, the rounding always charged against the account.
+func TestConservationExact(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "10000", "0")
+	price := u(t, "123.45678901")
+	fills := 0
+	for _, step := range []struct {
+		side Side
+		qty  string
+	}{{Buy, "3"}, {Buy, "7.12345678"}, {Sell, "2.5"}, {Sell, "1000"}, {Buy, "100000"}, {Sell, "7.62345678"}} {
+		if _, _, err := fill(s, a.ID, "", step.side, u(t, step.qty), price); err == nil {
+			fills++
+		}
+		bals, _ := s.Balances(context.Background(), a.ID)
+		var total Units
+		for _, b := range bals {
+			if b.Asset == "USDT" {
+				total += b.Amount
+			} else {
+				v, _ := Mul(b.Amount, price, RoundDown)
+				total += v
+			}
+		}
+		if diff := total - u(t, "10000"); diff > 0 || diff < -Units(2*fills) {
+			t.Fatalf("after %s %s: equity %s", step.side, step.qty, total)
+		}
+		if err := s.Reconcile(context.Background(), a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestConcurrentFillsNeverOverspend(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "1000", "0")
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := fill(s, a.ID, "", Buy, u(t, "1"), u(t, "60")); err == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 16 {
+		t.Fatalf("1000/60 allows 16 fills, got %d", ok.Load())
+	}
+	if got := cash(t, s, a.ID).String(); got != "40" {
+		t.Fatalf("cash %s", got)
+	}
+	if err := s.Reconcile(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileDetectsTampering(t *testing.T) {
+	s, db := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "1000", "0")
+	if _, err := db.Exec(`UPDATE virtual_balances SET amount = amount + 1 WHERE account_id = ?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconcile(context.Background(), a.ID); !errors.Is(err, ErrReconcile) {
+		t.Fatalf("want ErrReconcile, got %v", err)
+	}
+}
+
+func TestVenueIsolationAndGateway(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	quotes := NewStaticQuotes()
+	if err := quotes.Set("BTC/USDT", 99, 101, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	va := NewVenue(s, newAccount(t, s, "alpha", "10000", "0"), quotes)
+	vb := NewVenue(s, newAccount(t, s, "beta", "10000", "0"), quotes)
+	g := execution.NewGateway(risk.NewEngine(risk.DefaultLimits()))
+	ctx := context.Background()
+
+	if !execution.IsVirtual(va) {
+		t.Fatal("ledger venue must be a virtual venue")
+	}
+	d, err := g.Place(ctx, va, adapter.Order{ClientOrderID: "c1", Symbol: "BTC/USDT", Side: adapter.SideBuy, Type: adapter.OrderTypeMarket, Size: 5}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Order.FilledAt != 101 {
+		t.Fatalf("buy must fill at the ask, got %v", d.Order.FilledAt)
+	}
+	// Replaying the same tool call does not fill twice.
+	if _, err := g.Place(ctx, va, adapter.Order{ClientOrderID: "c1", Symbol: "BTC/USDT", Side: adapter.SideBuy, Type: adapter.OrderTypeMarket, Size: 5}, 0); err != nil {
+		t.Fatal(err)
+	}
+	pa, _ := va.GetPositions(ctx)
+	pb, _ := vb.GetPositions(ctx)
+	if len(pa) != 1 || pa[0].Size != 5 || pa[0].CurrentPrice != 99 {
+		t.Fatalf("alpha positions %+v", pa)
+	}
+	if len(pb) != 0 {
+		t.Fatalf("beta must not see alpha's position: %+v", pb)
+	}
+	if _, err := g.Place(ctx, vb, adapter.Order{Symbol: "BTC/USDT", Side: adapter.SideSell, Type: adapter.OrderTypeMarket, Size: 1}, 0); err == nil {
+		t.Fatal("beta must not sell alpha's holdings")
+	}
+	balB, _ := vb.GetBalances(ctx)
+	if len(balB) != 1 || balB[0].Total != 10000 {
+		t.Fatalf("beta balance changed: %+v", balB)
+	}
+	if _, err := NewVenue(s, Account{ID: va.AccountID(), Name: "alpha"}, nil).GetPrice(ctx, "BTC/USDT"); !errors.Is(err, ErrNoQuoteSource) {
+		t.Fatalf("venue without quotes: %v", err)
+	}
+}

@@ -645,11 +645,14 @@ func (tr *ToolRegistry) execPlaceOrder(ctx context.Context, call ToolCall) ToolR
 		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
 
+	// The tool-call ID is the idempotency key: a replayed call returns the
+	// original fill on venues that support it instead of filling twice.
 	order := adapter.Order{
-		Symbol: getString(call.Input, "symbol", ""),
-		Side:   adapter.Side(strings.ToUpper(getString(call.Input, "side", ""))),
-		Type:   adapter.OrderType(strings.ToUpper(getString(call.Input, "type", "MARKET"))),
-		Size:   getFloat(call.Input, "size", 0),
+		ClientOrderID: call.ID,
+		Symbol:        getString(call.Input, "symbol", ""),
+		Side:          adapter.Side(strings.ToUpper(getString(call.Input, "side", ""))),
+		Type:          adapter.OrderType(strings.ToUpper(getString(call.Input, "type", "MARKET"))),
+		Size:          getFloat(call.Input, "size", 0),
 	}
 
 	decision, err := tr.gateway.Place(ctx, adp, order, getFloat(call.Input, "stop_loss", 0))
