@@ -2,18 +2,17 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/Lord1Egypt/atum/internal/memory"
@@ -44,6 +43,9 @@ type Response struct {
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
+	// Unknown is true when at least one provider response carried no usage
+	// metadata, so the totals are a lower bound.
+	Unknown bool `json:"usage_unknown,omitempty"`
 }
 
 // Agent orchestrates the LLM + tool use loop.
@@ -153,22 +155,9 @@ func (a *Agent) runAnthropic(ctx context.Context, prov provider.Resolved, model,
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/messages"), bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/messages"), raw)
 		if err != nil {
 			return nil, err
-		}
-		prov.Apply(req, a.sessionID)
-
-		resp, err := prov.Client().Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
-		}
-		respBody, err := provider.ReadBody(resp)
-		if err != nil {
-			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
-		}
-		if resp.StatusCode != 200 {
-			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var ar struct {
@@ -181,17 +170,25 @@ func (a *Agent) runAnthropic(ctx context.Context, prov provider.Resolved, model,
 			} `json:"content"`
 			Model      string `json:"model"`
 			StopReason string `json:"stop_reason"`
-			Usage      struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
+			Usage      *struct {
+				InputTokens              int64 `json:"input_tokens"`
+				OutputTokens             int64 `json:"output_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(respBody, &ar); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += ar.Usage.InputTokens
-		totalUsage.OutputTokens += ar.Usage.OutputTokens
+		u := budget.Usage{}
+		if ar.Usage != nil {
+			u = budget.Usage{Known: true, OutputTokens: ar.Usage.OutputTokens,
+				InputTokens: ar.Usage.InputTokens + ar.Usage.CacheCreationInputTokens + ar.Usage.CacheReadInputTokens}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		// Check if we have tool calls
 		var textParts []string
@@ -299,22 +296,9 @@ func (a *Agent) runOpenAI(ctx context.Context, prov provider.Resolved, model, sy
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/chat/completions"), bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/chat/completions"), raw)
 		if err != nil {
 			return nil, err
-		}
-		prov.Apply(req, a.sessionID)
-
-		resp, err := prov.Client().Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
-		}
-		respBody, err := provider.ReadBody(resp)
-		if err != nil {
-			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
-		}
-		if resp.StatusCode != 200 {
-			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var or struct {
@@ -333,17 +317,22 @@ func (a *Agent) runOpenAI(ctx context.Context, prov provider.Resolved, model, sy
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Model string `json:"model"`
-			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+			Usage *struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(respBody, &or); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += or.Usage.PromptTokens
-		totalUsage.OutputTokens += or.Usage.CompletionTokens
+		u := budget.Usage{}
+		if or.Usage != nil {
+			u = budget.Usage{Known: true, InputTokens: or.Usage.PromptTokens, OutputTokens: or.Usage.CompletionTokens}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		if len(or.Choices) == 0 {
 			return nil, fmt.Errorf("no response from model")
@@ -440,22 +429,9 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 		raw, _ := json.Marshal(body)
 		// The key travels in the x-goog-api-key header, never in the URL,
 		// so it cannot appear in errors or logs.
-		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/models/"+url.PathEscape(model)+":generateContent"), bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/models/"+url.PathEscape(model)+":generateContent"), raw)
 		if err != nil {
 			return nil, err
-		}
-		prov.Apply(req, a.sessionID)
-
-		resp, err := prov.Client().Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
-		}
-		respBody, err := provider.ReadBody(resp)
-		if err != nil {
-			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
-		}
-		if resp.StatusCode != 200 {
-			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var gr struct {
@@ -470,17 +446,26 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 					} `json:"parts"`
 				} `json:"content"`
 			} `json:"candidates"`
-			UsageMetadata struct {
-				PromptTokenCount     int `json:"promptTokenCount"`
-				CandidatesTokenCount int `json:"candidatesTokenCount"`
+			UsageMetadata *struct {
+				PromptTokenCount        int64 `json:"promptTokenCount"`
+				CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+				ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
+				ToolUsePromptTokenCount int64 `json:"toolUsePromptTokenCount"`
 			} `json:"usageMetadata"`
 		}
 		if err := json.Unmarshal(respBody, &gr); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += gr.UsageMetadata.PromptTokenCount
-		totalUsage.OutputTokens += gr.UsageMetadata.CandidatesTokenCount
+		u := budget.Usage{}
+		if m := gr.UsageMetadata; m != nil {
+			// Thinking tokens are billed as output.
+			u = budget.Usage{Known: true, InputTokens: m.PromptTokenCount + m.ToolUsePromptTokenCount,
+				OutputTokens: m.CandidatesTokenCount + m.ThoughtsTokenCount}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		if len(gr.Candidates) == 0 {
 			return nil, fmt.Errorf("no response from model")

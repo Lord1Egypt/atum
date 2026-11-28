@@ -1,13 +1,12 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
@@ -38,43 +37,37 @@ func (a *Agent) runResponses(ctx context.Context, prov provider.Resolved, model,
 			"store":             false,
 		}
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", prov.Endpoint("/responses"), bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/responses"), raw)
 		if err != nil {
 			return nil, err
-		}
-		prov.Apply(req, a.sessionID)
-		resp, err := prov.Client().Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%s request failed: %w", prov.ID, err)
-		}
-		respBody, err := provider.ReadBody(resp)
-		if err != nil {
-			return nil, fmt.Errorf("%s response: %w", prov.ID, err)
-		}
-		if resp.StatusCode != 200 {
-			return nil, provider.StatusError(prov.ID, resp, respBody)
 		}
 
 		var rr struct {
 			Model  string            `json:"model"`
 			Status string            `json:"status"`
 			Output []json.RawMessage `json:"output"`
-			Usage  struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
+			Usage  *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(respBody, &rr); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
+		}
+		u := budget.Usage{}
+		if rr.Usage != nil {
+			u = budget.Usage{Known: true, InputTokens: rr.Usage.InputTokens, OutputTokens: rr.Usage.OutputTokens}
+		}
+		if err := usage.add(u, done); err != nil {
+			return nil, err
 		}
 		if rr.Error != nil {
 			return nil, fmt.Errorf("%s error: %s", prov.ID, rr.Error.Message)
 		}
-		usage.InputTokens += rr.Usage.InputTokens
-		usage.OutputTokens += rr.Usage.OutputTokens
 
 		var texts []string
 		var calls []ToolCall
