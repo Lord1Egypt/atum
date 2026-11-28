@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/Lord1Egypt/atum/internal/execution"
 )
 
@@ -18,6 +20,26 @@ type Scope struct {
 }
 
 type scopeKey struct{}
+
+type runIDKey struct{}
+
+func withRunID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, runIDKey{}, id)
+}
+
+// idempotencyKey namespaces a tool-call ID by the run (and experiment, when
+// scoped). Without a run ID a fresh random one is used, so a key is never
+// shared by accident.
+func idempotencyKey(ctx context.Context, callID string) string {
+	run, _ := ctx.Value(runIDKey{}).(string)
+	if run == "" {
+		run = uuid.NewString()
+	}
+	if s, ok := ScopeFrom(ctx); ok && s.ExperimentID != "" {
+		return s.ExperimentID + "/" + run + "/" + callID
+	}
+	return run + "/" + callID
+}
 
 // WithScope returns a context whose tool calls are confined to s.
 func WithScope(ctx context.Context, s Scope) context.Context {

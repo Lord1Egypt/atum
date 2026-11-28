@@ -94,6 +94,9 @@ func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) 
 	if providerID == "" || model == "" {
 		return nil, fmt.Errorf("no LLM model configured. Run: atum models setup")
 	}
+	// Order idempotency keys are namespaced by this run, so provider tool-call
+	// IDs (which may repeat across runs or restarts) never collide.
+	ctx = withRunID(ctx, uuid.NewString())
 	if providerID == "mock" {
 		return a.runMock(ctx, model, messages)
 	}
@@ -517,8 +520,9 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 
 		// Execute and add function responses
 		var responseParts []map[string]any
-		for _, fc := range functionCalls {
-			tc := ToolCall{ID: fc.Name, Name: fc.Name, Input: fc.Args}
+		for j, fc := range functionCalls {
+			// Gemini calls carry no ID; make one unique within the run.
+			tc := ToolCall{ID: fmt.Sprintf("gemini-%d-%d-%s", i, j, fc.Name), Name: fc.Name, Input: fc.Args}
 			allToolsUsed = append(allToolsUsed, tc)
 			result := a.tools.Execute(ctx, tc)
 			responseParts = append(responseParts, map[string]any{

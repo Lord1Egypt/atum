@@ -185,11 +185,11 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"symbol":    map[string]any{"type": "string", "description": "Trading pair, e.g. BTC/USDT"},
-					"side":      map[string]any{"type": "string", "enum": []string{"BUY", "SELL"}, "description": "Order side"},
-					"type":      map[string]any{"type": "string", "enum": []string{"MARKET"}, "description": "Order type (only MARKET is supported)"},
-					"size":      map[string]any{"type": "number", "description": "Order quantity"},
-					"exchange":  map[string]any{"type": "string", "description": "Virtual venue name"},
+					"symbol":   map[string]any{"type": "string", "description": "Trading pair, e.g. BTC/USDT"},
+					"side":     map[string]any{"type": "string", "enum": []string{"BUY", "SELL"}, "description": "Order side"},
+					"type":     map[string]any{"type": "string", "enum": []string{"MARKET"}, "description": "Order type (only MARKET is supported)"},
+					"size":     map[string]any{"type": "number", "description": "Order quantity"},
+					"exchange": map[string]any{"type": "string", "description": "Virtual venue name"},
 				},
 				"required": []string{"symbol", "side", "size", "exchange"},
 			},
@@ -654,10 +654,11 @@ func (tr *ToolRegistry) execPlaceOrder(ctx context.Context, call ToolCall) ToolR
 		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
 	}
 
-	// The tool-call ID is the idempotency key: a replayed call returns the
-	// original fill on venues that support it instead of filling twice.
+	// The run ID plus the tool-call ID is the idempotency key: a replayed call
+	// in the same run returns the original fill instead of filling twice,
+	// and calls from different runs, experiments or restarts never collide.
 	order := adapter.Order{
-		ClientOrderID: call.ID,
+		ClientOrderID: idempotencyKey(ctx, call.ID),
 		Symbol:        getString(call.Input, "symbol", ""),
 		Side:          adapter.Side(strings.ToUpper(getString(call.Input, "side", ""))),
 		Type:          adapter.OrderType(strings.ToUpper(getString(call.Input, "type", "MARKET"))),
