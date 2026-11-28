@@ -142,7 +142,11 @@ func (a allMeter) Reserve(ctx context.Context, b Bound) (Ticket, error) {
 	for _, m := range a {
 		t, err := m.Reserve(ctx, b)
 		if err != nil {
-			tickets.Settle(NotSent, Usage{})
+			// A release that fails leaves the earlier reservation held,
+			// which is charged at the latest on restart (conservative).
+			if rerr := tickets.Settle(NotSent, Usage{}); rerr != nil {
+				return nil, errors.Join(err, rerr)
+			}
 			return nil, err
 		}
 		tickets = append(tickets, t)
