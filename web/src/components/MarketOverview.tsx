@@ -11,7 +11,11 @@ interface MarketItem {
   exchange: string
   class: AC
   live: boolean
+  provenance: string
 }
+
+// Rows are per venue and symbol: the same symbol on two venues never merges.
+const rowKey = (m: { exchange: string; sym: string }) => `${m.exchange}|${m.sym}`
 
 const SYMBOLS: { sym: string; exchange: string; class: AC }[] = [
   { sym: 'BTC/USDT', exchange: 'Binance', class: 'crypto' },
@@ -65,7 +69,7 @@ export default function MarketOverview() {
         if (r.status === 'fulfilled') {
           const p = r.value as PriceData
           const s = cryptoSymbols[i]
-          updated.push({ sym: s.sym, exchange: s.exchange, class: s.class, price: p.last, change: NaN, live: true })
+          updated.push({ sym: s.sym, exchange: p.source || 'binance', class: s.class, price: p.last, change: NaN, live: true, provenance: p.provenance || 'UNKNOWN' })
           setHasLive(true)
         }
       })
@@ -83,12 +87,15 @@ export default function MarketOverview() {
       if (!symbol || !last) return
 
       const change = typeof changePct === 'number' ? +changePct.toFixed(2) : NaN
+      const exchange = (data.exchange as string) || ''
+      const provenance = (data.provenance as string) || 'UNKNOWN'
+      const key = rowKey({ exchange, sym: symbol })
       setMarkets(prev => {
-        if (prev.some(m => m.sym === symbol)) {
-          return prev.map(m => m.sym === symbol ? { ...m, price: last, change, live: true } : m)
+        if (prev.some(m => rowKey(m) === key)) {
+          return prev.map(m => rowKey(m) === key ? { ...m, price: last, change, live: true, provenance } : m)
         }
         const meta = SYMBOLS.find(s => s.sym === symbol)
-        return [...prev, { sym: symbol, exchange: (data.exchange as string) || meta?.exchange || '', class: meta?.class || 'crypto', price: last, change, live: true }]
+        return [...prev, { sym: symbol, exchange, class: meta?.class || 'crypto', price: last, change, live: true, provenance }]
       })
       setHasLive(true)
     })
@@ -102,8 +109,8 @@ export default function MarketOverview() {
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold text-[var(--text-1)]">Markets</span>
           {hasLive && (
-            <span className="text-[8px] font-bold px-1.5 py-0.5 rounded text-[#10b981] bg-[rgba(16,185,129,0.1)]">
-              LIVE
+            <span title="Quotes are streaming; each row shows where its price came from" className="text-[8px] font-bold px-1.5 py-0.5 rounded text-[var(--text-3)] bg-white/[0.04]">
+              STREAMING
             </span>
           )}
         </div>
@@ -127,20 +134,20 @@ export default function MarketOverview() {
       <div className="flex-1 overflow-auto">
         {filtered.length === 0 && (
           <div className="px-5 py-6 text-center text-[11px] text-[var(--text-3)]">
-            No live quotes received.
+            No quotes received.
           </div>
         )}
         {filtered.map(m => {
           const up = m.change >= 0
           return (
             <div
-              key={m.sym}
+              key={rowKey(m)}
               className="flex items-center justify-between px-5 py-2.5 border-b border-white/[0.025] cursor-pointer hover:bg-white/[0.02] transition-colors"
             >
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--text-1)]">{m.sym}</span>
                 <span className="text-[9px] text-[var(--text-3)]">{m.exchange}</span>
-                {m.live && <div className="w-1 h-1 rounded-full bg-[#10b981]" />}
+                <span title="Data provenance" className={`text-[8px] font-bold px-1 rounded ${m.provenance === 'OBSERVED' ? 'text-[#10b981] bg-[rgba(16,185,129,0.1)]' : 'text-[#f59e0b] bg-[rgba(245,158,11,0.1)]'}`}>{m.provenance}</span>
               </div>
               <div className="flex items-center gap-4">
                 <span className="mono text-xs text-[var(--text-1)] font-medium">{fmt(m.price, m.sym)}</span>

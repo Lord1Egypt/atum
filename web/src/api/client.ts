@@ -31,6 +31,9 @@ export interface PriceData {
   last: number
   volume_24h: number
   timestamp: string
+  // OBSERVED (external venue API), SYNTHETIC, REPLAY or SIMULATED
+  provenance?: string
+  source?: string
 }
 
 export async function fetchPrice(symbol: string, exchange = 'binance') {

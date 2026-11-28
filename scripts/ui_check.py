@@ -36,6 +36,7 @@ with sync_playwright() as p:
     body = pg.inner_text('body')
     for fake in ['10,245.80', '68.5%', '$70.2k', '94W', '+$747.00', '0.05 @', 'Hyperliquid', 'DEMO']:
         assert fake not in body, 'fabricated value visible: ' + fake
+    assert 'SYNTHETIC' in body, 'synthetic quotes must be labeled SYNTHETIC'
     pg.get_by_title('Runs').click()
     pg.wait_for_timeout(800)
     pg.fill('input[placeholder="Name"]', 'ui-check')
