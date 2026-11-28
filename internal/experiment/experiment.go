@@ -46,7 +46,7 @@ const (
 	// per experiment.
 	DefaultMaxTokens = 200_000
 	HardMaxTokens    = 50_000_000
-	CycleTimeout    = 5 * time.Minute
+	CycleTimeout     = 5 * time.Minute
 	// MaxConsecutiveFailures fails the experiment instead of retrying forever.
 	MaxConsecutiveFailures = 3
 	maxEventText           = 4000
@@ -87,16 +87,16 @@ type PriceFunc func(ctx context.Context, venue, symbol string) (float64, error)
 
 // Experiment is the persisted state.
 type Experiment struct {
-	ID        string     `json:"id"`
-	Spec      Spec       `json:"spec"`
-	Status    Status     `json:"status"`
-	Reason    string     `json:"reason,omitempty"`
+	ID         string     `json:"id"`
+	Spec       Spec       `json:"spec"`
+	Status     Status     `json:"status"`
+	Reason     string     `json:"reason,omitempty"`
 	Cycles     int        `json:"cycles"`
 	Failures   int        `json:"consecutive_failures"`
 	TokensUsed int        `json:"tokens_used"`
-	CreatedAt time.Time  `json:"created_at"`
-	StartedAt *time.Time `json:"started_at,omitempty"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
 }
 
 // Event records one cycle or lifecycle change.
@@ -384,10 +384,14 @@ func (m *Manager) Start(id string) (Experiment, error) {
 }
 
 // Pause stops scheduling cycles; an in-flight cycle is cancelled.
-func (m *Manager) Pause(id string) (Experiment, error) { return m.halt(id, Paused, "paused by operator") }
+func (m *Manager) Pause(id string) (Experiment, error) {
+	return m.halt(id, Paused, "paused by operator")
+}
 
 // Stop ends an experiment permanently; an in-flight cycle is cancelled.
-func (m *Manager) Stop(id string) (Experiment, error) { return m.halt(id, Stopped, "stopped by operator") }
+func (m *Manager) Stop(id string) (Experiment, error) {
+	return m.halt(id, Stopped, "stopped by operator")
+}
 
 func (m *Manager) halt(id string, to Status, reason string) (Experiment, error) {
 	m.mu.Lock()
