@@ -157,6 +157,18 @@ export interface ExperimentSpec {
   max_minutes?: number
   max_tokens?: number
   trigger_move_pct?: number
+  persona?: string
+  persona_version?: string
+}
+
+export interface Persona {
+  name: string
+  version: string
+  text: string
+}
+
+export async function fetchPersonas() {
+  return get<Persona[]>('/personas')
 }
 
 export interface Experiment {

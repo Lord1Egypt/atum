@@ -15,6 +15,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/agent"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
+	"github.com/Lord1Egypt/atum/internal/prompts"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
@@ -379,5 +380,53 @@ func TestPriceMoveTriggersEarlyCycle(t *testing.T) {
 	bad.TriggerMovePct = 0.001
 	if _, err := m.Create(bad); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("tiny threshold must be rejected: %v", err)
+	}
+}
+
+func TestPersonaPromptAndVersionRecorded(t *testing.T) {
+	r := &fakeRunner{}
+	m := newManager(t, r, "")
+	sp := spec(1)
+	sp.Persona = "calm"
+	sp.PersonaVersion = "client-chosen" // must be overwritten
+	e, err := m.Create(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := prompts.Resolve("calm")
+	if e.Spec.Persona != "calm" || e.Spec.PersonaVersion != want.Version {
+		t.Fatalf("persona record %q %q", e.Spec.Persona, e.Spec.PersonaVersion)
+	}
+	m.Start(e.ID)
+	waitStatus(t, m, e.ID, Completed)
+	r.mu.Lock()
+	p := r.prompts[0]
+	r.mu.Unlock()
+	if !strings.Contains(p, "persona calm, version "+want.Version) || !strings.Contains(p, "Persona: calm") || !strings.Contains(p, "## Task") {
+		t.Fatalf("prompt lacks the persona contract:\n%s", p)
+	}
+
+	def, _ := m.Create(spec(1))
+	if def.Spec.Persona != prompts.DefaultPersona {
+		t.Fatalf("default persona %q", def.Spec.Persona)
+	}
+	bad := spec(1)
+	bad.Persona = "yolo"
+	if _, err := m.Create(bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown persona: %v", err)
+	}
+
+	// A stored version that no longer matches the reviewed prompt is refused.
+	stale, _ := m.Create(spec(1))
+	m.db.Exec(`UPDATE experiments SET spec = json_set(spec, '$.persona_version', 'deadbeef0000') WHERE id = ?`, stale.ID)
+	m.Start(stale.ID)
+	f := waitStatus(t, m, stale.ID, Completed)
+	events, _ := m.Events(stale.ID, 0, 100)
+	var refused bool
+	for _, ev := range events {
+		refused = refused || (ev.Kind == "cycle_error" && strings.Contains(ev.Text, "no longer available"))
+	}
+	if !refused || f.Failures != 1 {
+		t.Fatalf("stale prompt version must not run: failures %d events %+v", f.Failures, events)
 	}
 }

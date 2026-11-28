@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  createExperiment, experimentAction, fetchExchanges, fetchExperimentEvents, fetchExperiments,
-  type Experiment, type ExperimentEvent,
+  createExperiment, experimentAction, fetchExchanges, fetchExperimentEvents, fetchExperiments, fetchPersonas,
+  type Experiment, type ExperimentEvent, type Persona,
 } from '../api/client'
 
 const statusColor: Record<Experiment['status'], string> = {
@@ -18,7 +18,8 @@ export default function ExperimentsPanel() {
   const [selected, setSelected] = useState<string | null>(null)
   const [events, setEvents] = useState<ExperimentEvent[]>([])
   const [error, setError] = useState('')
-  const [form, setForm] = useState({ name: '', objective: '', venue: '', symbols: 'BTC/USDT', interval: 60, cycles: 60, minutes: 60, tokens: 200000, movePct: 0 })
+  const [personas, setPersonas] = useState<Persona[]>([])
+  const [form, setForm] = useState({ name: '', objective: '', venue: '', symbols: 'BTC/USDT', interval: 60, cycles: 60, minutes: 60, tokens: 200000, movePct: 0, persona: 'standard' })
 
   const refresh = useCallback(() => {
     fetchExperiments().then(setList).catch(e => setError(String(e.message || e)))
@@ -33,6 +34,7 @@ export default function ExperimentsPanel() {
         setForm(f => ({ ...f, venue: f.venue || v[0] || '' }))
       })
       .catch(() => {})
+    fetchPersonas().then(setPersonas).catch(() => {})
     const t = setInterval(refresh, 5000)
     return () => clearInterval(t)
   }, [refresh])
@@ -59,6 +61,7 @@ export default function ExperimentsPanel() {
       symbols: form.symbols.split(',').map(s => s.trim()).filter(Boolean),
       interval_seconds: form.interval, max_cycles: form.cycles, max_minutes: form.minutes, max_tokens: form.tokens,
       trigger_move_pct: form.movePct > 0 ? form.movePct : undefined,
+      persona: form.persona,
     })
       .then(x => { setSelected(x.id); refresh() })
       .catch(err => setError(String(err.message || err)))
@@ -80,6 +83,10 @@ export default function ExperimentsPanel() {
             {venues.map(v => <option key={v} value={v}>{v}</option>)}
           </select>
           <input className={input} placeholder="Symbols (comma-separated)" value={form.symbols} onChange={e => setForm({ ...form, symbols: e.target.value })} />
+          <select className={input} value={form.persona} onChange={e => setForm({ ...form, persona: e.target.value })} title="Research persona (reviewed prompt)">
+            {personas.length === 0 && <option value="standard">standard</option>}
+            {personas.map(p => <option key={p.name} value={p.name}>{p.name} · v{p.version}</option>)}
+          </select>
           <div className="grid grid-cols-2 gap-2 text-[10px] text-[var(--text-3)]">
             <label>Interval (s)<input className={input} type="number" min={5} value={form.interval} onChange={e => setForm({ ...form, interval: +e.target.value })} /></label>
             <label>Max cycles<input className={input} type="number" min={1} value={form.cycles} onChange={e => setForm({ ...form, cycles: +e.target.value })} /></label>
@@ -101,7 +108,7 @@ export default function ExperimentsPanel() {
                 <span className="text-[10px] font-bold uppercase" style={{ color: statusColor[x.status] }}>{x.status}</span>
               </div>
               <div className="text-[10px] text-[var(--text-3)] mono">
-                {x.cycles}/{x.spec.max_cycles} cycles · {x.tokens_used.toLocaleString()}/{x.spec.max_tokens?.toLocaleString()} tokens · {x.spec.venue}
+                {x.cycles}/{x.spec.max_cycles} cycles · {x.tokens_used.toLocaleString()}/{x.spec.max_tokens?.toLocaleString()} tokens · {x.spec.venue} · {x.spec.persona || 'standard'}
               </div>
             </div>
           ))}

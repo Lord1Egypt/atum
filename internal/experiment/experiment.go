@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Lord1Egypt/atum/internal/agent"
+	"github.com/Lord1Egypt/atum/internal/prompts"
 )
 
 // Status of an experiment.
@@ -73,6 +74,11 @@ type Spec struct {
 	// moved at least this percent since the last cycle (deterministic check,
 	// no model call). 0 disables event triggers.
 	TriggerMovePct float64 `json:"trigger_move_pct,omitempty"`
+	// Persona selects the reviewed research prompt (internal/prompts).
+	// PersonaVersion is set at creation to the content hash used, so the
+	// record names the exact prompt; clients cannot choose it.
+	Persona        string `json:"persona,omitempty"`
+	PersonaVersion string `json:"persona_version,omitempty"`
 }
 
 // PriceFunc returns the current price of a symbol on a venue; used by event
@@ -245,6 +251,11 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 	if spec.MaxTokens == 0 {
 		spec.MaxTokens = DefaultMaxTokens
 	}
+	persona, err := prompts.Resolve(spec.Persona)
+	if err != nil {
+		return Experiment{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	spec.Persona, spec.PersonaVersion = persona.Name, persona.Version
 	if spec.TriggerMovePct != 0 && (spec.TriggerMovePct < 0.05 || spec.TriggerMovePct > 50) {
 		return Experiment{}, fmt.Errorf("%w: trigger_move_pct must be 0 (off) or between 0.05 and 50", ErrInvalid)
 	}
@@ -543,7 +554,17 @@ func (m *Manager) finish(id string, to Status, reason string) {
 // cannot be enforced; unknown usage is never treated as free.
 func (m *Manager) cycle(ctx context.Context, e Experiment, trigger string) bool {
 	n := e.Cycles + 1
-	prompt := fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q (trigger: %s).
+	persona, err := prompts.Resolve(e.Spec.Persona)
+	if err != nil || (e.Spec.PersonaVersion != "" && persona.Version != e.Spec.PersonaVersion) {
+		// The reviewed prompt changed after the experiment was created. An
+		// experiment must not silently switch prompt versions mid-run.
+		m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = failures + 1 WHERE id = ?`, e.ID)
+		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: fmt.Sprintf(
+			"persona %q version %s is no longer available; create a successor experiment", e.Spec.Persona, e.Spec.PersonaVersion)})
+		return true
+	}
+	contract := fmt.Sprintf("## Research contract (persona %s, version %s)\n%s\n## Task\n", persona.Name, persona.Version, persona.Text)
+	prompt := contract + fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q (trigger: %s).
 Objective: %s
 Fictional account (virtual venue): %s
 Authorized symbols: %s

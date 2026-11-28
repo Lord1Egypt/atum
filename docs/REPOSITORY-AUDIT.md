@@ -104,4 +104,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | G0-15 (part) | Deterministic price-move triggers for experiments (debounced; trigger recorded and stated to the agent); Runs form field | `claude/g5e-event-triggers` (#16) | `TestPriceMoveTriggersEarlyCycle`, web build |
 
+| G5H (part) | Reviewed, embedded, versioned core and 7 persona prompts; persona selected per experiment with server-recorded version; stale versions refused; `/api/v1/personas`; Runs selector | `claude/g5h-persona-prompts` (#17) | `internal/prompts` tests, `TestPersonaPromptAndVersionRecorded`, ui_check PASS |
+
 Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

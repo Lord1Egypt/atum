@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Lord1Egypt/atum/internal/experiment"
+	"github.com/Lord1Egypt/atum/internal/prompts"
 )
 
 // SetExperimentManager enables the experiment endpoints.
@@ -18,6 +19,7 @@ func (s *Server) SetExperimentManager(m *experiment.Manager) { s.experiments = m
 func (s *Server) Experiments() *experiment.Manager { return s.experiments }
 
 func (s *Server) routeExperiments(r chi.Router) {
+	r.Get("/personas", s.personasList)
 	r.Get("/experiments", s.expList)
 	r.Post("/experiments", s.expCreate)
 	r.Get("/experiments/{id}", s.expGet)
@@ -142,4 +144,19 @@ func (s *Server) expAction(fn func(*experiment.Manager, string) (experiment.Expe
 // or error text can never break or inject into the response document.
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// personasList returns the reviewed persona prompts with their versions, for
+// read-only inspection.
+func (s *Server) personasList(w http.ResponseWriter, r *http.Request) {
+	out := []prompts.Persona{}
+	for _, n := range prompts.Names() {
+		p, err := prompts.Resolve(n)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out = append(out, p)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
