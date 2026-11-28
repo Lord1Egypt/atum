@@ -137,3 +137,9 @@ func (s *Server) expAction(fn func(*experiment.Manager, string) (experiment.Expe
 		writeJSON(w, http.StatusOK, e)
 	}
 }
+
+// writeError writes {"error": msg} with proper JSON encoding, so user input
+// or error text can never break or inject into the response document.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

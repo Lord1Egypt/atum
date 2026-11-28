@@ -194,6 +194,9 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(s.agentMgr.Statuses())
 }
 
+// maxBacktestDays bounds the history a single request may load.
+const maxBacktestDays = 3650
+
 func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Symbol    string  `json:"symbol"`
@@ -203,8 +206,16 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		Capital   float64 `json:"capital"`
 		Exchange  string  `json:"exchange"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Days < 0 || req.Days > maxBacktestDays {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("days must be between 1 and %d", maxBacktestDays))
+		return
+	}
+	if req.Capital < 0 || req.Capital > 1e12 || req.Capital != req.Capital {
+		writeError(w, http.StatusBadRequest, "capital must be a positive number up to 1e12")
 		return
 	}
 
@@ -230,7 +241,7 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 
 	adp, ok := s.adapters[req.Exchange]
 	if !ok {
-		http.Error(w, fmt.Sprintf(`{"error":"unknown exchange %q"}`, req.Exchange), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown exchange %q", req.Exchange))
 		return
 	}
 
@@ -239,13 +250,13 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 	from := now.AddDate(0, 0, -req.Days)
 	candles, err := loader.LoadCandles(r.Context(), req.Symbol, req.Timeframe, from, now)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"load candles: %s"}`, err), http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load candles: %s", err))
 		return
 	}
 
 	strat := backtest.GetBuiltinStrategy(req.Strategy)
 	if strat == nil {
-		http.Error(w, fmt.Sprintf(`{"error":"unknown strategy %q"}`, req.Strategy), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown strategy %q", req.Strategy))
 		return
 	}
 
@@ -262,7 +273,7 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		TradeSize: backtest.DefaultTradeSize(req.Capital, candles),
 	}, candles, strat)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"backtest run: %s"}`, err), http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("backtest run: %s", err))
 		return
 	}
 

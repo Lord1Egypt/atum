@@ -12,7 +12,7 @@ func (s *Server) handleGetPrice(w http.ResponseWriter, r *http.Request) {
 	symbol := r.URL.Query().Get("symbol")
 	exchange := r.URL.Query().Get("exchange")
 	if symbol == "" {
-		http.Error(w, `{"error":"symbol parameter required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "symbol parameter required")
 		return
 	}
 	if exchange == "" {
@@ -21,13 +21,13 @@ func (s *Server) handleGetPrice(w http.ResponseWriter, r *http.Request) {
 
 	adp, ok := s.adapters[exchange]
 	if !ok {
-		http.Error(w, `{"error":"exchange not configured: `+exchange+`"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "exchange not configured: "+exchange)
 		return
 	}
 
 	price, err := adp.GetPrice(r.Context(), symbol)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
 
@@ -43,7 +43,7 @@ func (s *Server) handleGetCandles(w http.ResponseWriter, r *http.Request) {
 	limitStr := r.URL.Query().Get("limit")
 
 	if symbol == "" {
-		http.Error(w, `{"error":"symbol parameter required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "symbol parameter required")
 		return
 	}
 	if exchange == "" {
@@ -54,20 +54,23 @@ func (s *Server) handleGetCandles(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := 100
 	if limitStr != "" {
-		if v, err := strconv.Atoi(limitStr); err == nil {
-			limit = v
+		v, err := strconv.Atoi(limitStr)
+		if err != nil || v < 1 || v > 1000 {
+			writeError(w, http.StatusBadRequest, "limit must be an integer between 1 and 1000")
+			return
 		}
+		limit = v
 	}
 
 	adp, ok := s.adapters[exchange]
 	if !ok {
-		http.Error(w, `{"error":"exchange not configured: `+exchange+`"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "exchange not configured: "+exchange)
 		return
 	}
 
 	candles, err := adp.GetCandles(r.Context(), symbol, timeframe, limit)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
 
@@ -82,7 +85,7 @@ func (s *Server) handleGetOrderBook(w http.ResponseWriter, r *http.Request) {
 	depthStr := r.URL.Query().Get("depth")
 
 	if symbol == "" {
-		http.Error(w, `{"error":"symbol parameter required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "symbol parameter required")
 		return
 	}
 	if exchange == "" {
@@ -90,20 +93,23 @@ func (s *Server) handleGetOrderBook(w http.ResponseWriter, r *http.Request) {
 	}
 	depth := 20
 	if depthStr != "" {
-		if v, err := strconv.Atoi(depthStr); err == nil {
-			depth = v
+		v, err := strconv.Atoi(depthStr)
+		if err != nil || v < 1 || v > 500 {
+			writeError(w, http.StatusBadRequest, "depth must be an integer between 1 and 500")
+			return
 		}
+		depth = v
 	}
 
 	adp, ok := s.adapters[exchange]
 	if !ok {
-		http.Error(w, `{"error":"exchange not configured: `+exchange+`"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "exchange not configured: "+exchange)
 		return
 	}
 
 	ob, err := adp.GetOrderBook(r.Context(), symbol, depth)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
 
@@ -120,13 +126,13 @@ func (s *Server) handleGetBalances(w http.ResponseWriter, r *http.Request) {
 
 	adp, ok := s.adapters[exchange]
 	if !ok {
-		http.Error(w, `{"error":"exchange not configured: `+exchange+`"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "exchange not configured: "+exchange)
 		return
 	}
 
 	balances, err := adp.GetBalances(r.Context())
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
 
@@ -143,13 +149,13 @@ func (s *Server) handleGetPositions(w http.ResponseWriter, r *http.Request) {
 
 	adp, ok := s.adapters[exchange]
 	if !ok {
-		http.Error(w, `{"error":"exchange not configured: `+exchange+`"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "exchange not configured: "+exchange)
 		return
 	}
 
 	positions, err := adp.GetPositions(r.Context())
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, ""+err.Error())
 		return
 	}
 
