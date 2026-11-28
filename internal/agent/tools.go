@@ -46,7 +46,7 @@ type MCPBridge interface {
 		Description string
 		InputSchema map[string]any
 	}
-	CallTool(name string, args map[string]any) (string, error)
+	CallTool(ctx context.Context, name string, args map[string]any) (string, error)
 }
 
 // AlertService is the interface for managing alerts from agent tools.
@@ -334,7 +334,7 @@ func (tr *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolResult {
 	default:
 		// Try MCP bridge for external tools
 		if tr.mcpBridge != nil {
-			result, err := tr.mcpBridge.CallTool(call.Name, call.Input)
+			result, err := tr.mcpBridge.CallTool(ctx, call.Name, call.Input)
 			if err != nil {
 				return ToolResult{ID: call.ID, Content: fmt.Sprintf("MCP tool error: %v", err), IsError: true}
 			}

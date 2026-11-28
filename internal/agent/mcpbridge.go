@@ -2,6 +2,8 @@
 package agent
 
 import (
+	"context"
+
 	"github.com/Lord1Egypt/atum/internal/mcp"
 )
 
@@ -47,6 +49,6 @@ func (b *mcpClientBridge) GetAllTools() []struct {
 	return result
 }
 
-func (b *mcpClientBridge) CallTool(name string, args map[string]any) (string, error) {
-	return b.manager.CallTool(name, args)
+func (b *mcpClientBridge) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	return b.manager.CallTool(ctx, name, args)
 }

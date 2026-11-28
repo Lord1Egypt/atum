@@ -3,11 +3,13 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -61,12 +63,26 @@ func (c *Client) SetTimeout(d time.Duration) {
 	}
 }
 
+// inheritedEnv lists the only parent variables an MCP server process
+// receives. Everything else (provider API keys, the ATUM operator token,
+// vault passphrases) stays private; credentials a server needs must be
+// configured explicitly in its env list.
+var inheritedEnv = []string{"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "USER", "SYSTEMROOT", "TEMP", "TMP"}
+
 func newCmd(command string, args []string, env []string) *exec.Cmd {
 	cmd := exec.Command(command, args...)
-	if len(env) > 0 {
-		cmd.Env = append(cmd.Environ(), env...)
-	}
+	cmd.Env = minimalEnv(env)
 	return cmd
+}
+
+func minimalEnv(extra []string) []string {
+	out := make([]string, 0, len(inheritedEnv)+len(extra))
+	for _, k := range inheritedEnv {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return append(out, extra...)
 }
 
 // Start spawns the MCP server process and performs initialization.
@@ -109,7 +125,7 @@ func (c *Client) Start() error {
 	}()
 	go c.cmd.Wait()
 
-	if _, err := c.call("initialize", map[string]any{
+	if _, err := c.call(context.Background(), "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "atum", "version": "0.4.0"},
@@ -122,7 +138,7 @@ func (c *Client) Start() error {
 		return fmt.Errorf("mcp client %s: initialized: %w", c.name, err)
 	}
 
-	result, err := c.call("tools/list", nil)
+	result, err := c.call(context.Background(), "tools/list", nil)
 	if err != nil {
 		c.Stop()
 		return fmt.Errorf("mcp client %s: tools/list: %w", c.name, err)
@@ -167,8 +183,8 @@ func (c *Client) IsRunning() bool {
 
 // CallTool invokes a tool on the MCP server and returns its text content,
 // bounded to MaxResultBytes.
-func (c *Client) CallTool(name string, args map[string]any) (string, error) {
-	result, err := c.call("tools/call", map[string]any{
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	result, err := c.call(ctx, "tools/call", map[string]any{
 		"name":      name,
 		"arguments": args,
 	})
@@ -199,7 +215,9 @@ func (c *Client) notify(method string) error {
 // call sends a JSON-RPC request and waits for the response with the same ID,
 // skipping notifications. On timeout the server is stopped, because a late
 // reply would desynchronize the stream.
-func (c *Client) call(method string, params any) (any, error) {
+// Cancellation of ctx returns at once; a late reply carries the old ID and
+// is skipped by the next call.
+func (c *Client) call(ctx context.Context, method string, params any) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -245,6 +263,8 @@ func (c *Client) call(method string, params any) (any, error) {
 				return nil, fmt.Errorf("mcp error %d: %s", resp.Error.Code, resp.Error.Message)
 			}
 			return resp.Result, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("mcp %s %s: %w", c.name, method, ctx.Err())
 		case <-deadline.C:
 			c.Stop()
 			return nil, fmt.Errorf("%w: %s %s after %s", ErrTimeout, c.name, method, c.timeout)
@@ -311,8 +331,11 @@ type Conn interface {
 	Start() error
 	Stop()
 	Tools() []Tool
-	CallTool(name string, args map[string]any) (string, error)
+	CallTool(ctx context.Context, name string, args map[string]any) (string, error)
 }
+
+// MaxArgumentBytes bounds the JSON arguments sent to an external tool.
+const MaxArgumentBytes = 64 << 10
 
 type route struct {
 	client Conn
@@ -401,14 +424,17 @@ func (cm *ClientManager) GetAllTools() []Tool {
 
 // CallTool routes an exposed tool name to its server. Unexposed names fail.
 // The result is labeled as untrusted external data.
-func (cm *ClientManager) CallTool(exposed string, args map[string]any) (string, error) {
+func (cm *ClientManager) CallTool(ctx context.Context, exposed string, args map[string]any) (string, error) {
+	if raw, err := json.Marshal(args); err != nil || len(raw) > MaxArgumentBytes {
+		return "", fmt.Errorf("mcp %s: arguments must be JSON of at most %d bytes", exposed, MaxArgumentBytes)
+	}
 	cm.mu.RLock()
 	r, ok := cm.routes[exposed]
 	cm.mu.RUnlock()
 	if !ok {
 		return "", fmt.Errorf("%w: %s", ErrToolNotFound, exposed)
 	}
-	text, err := r.client.CallTool(r.tool.Name, args)
+	text, err := r.client.CallTool(ctx, r.tool.Name, args)
 	if err != nil {
 		return "", err
 	}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,14 +85,14 @@ func TestHTTPClientJSONSSESessionAndAuth(t *testing.T) {
 	if len(c.Tools()) != 2 {
 		t.Fatalf("tools %+v", c.Tools())
 	}
-	out, err := c.CallTool("get_news", nil)
+	out, err := c.CallTool(context.Background(), "get_news", nil)
 	if err != nil || out != "get_news from http" {
 		t.Fatalf("call: %q %v", out, err)
 	}
 	if !f.sessionSeen.Load() {
 		t.Fatal("session id from initialize must be sent on later requests")
 	}
-	if _, err := c.CallTool("slow", nil); !errors.Is(err, ErrTimeout) {
+	if _, err := c.CallTool(context.Background(), "slow", nil); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("want ErrTimeout, got %v", err)
 	}
 
@@ -163,12 +164,12 @@ func TestFiveServerComposition(t *testing.T) {
 	if len(names) != 3*3+1 {
 		t.Errorf("want 10 tools (3 x get_quote/get_orders/inject + get_news), got %d", len(names))
 	}
-	a, err1 := cm.CallTool("crypto__get_quote", nil)
-	b, err2 := cm.CallTool("news__get_news", nil)
+	a, err1 := cm.CallTool(context.Background(), "crypto__get_quote", nil)
+	b, err2 := cm.CallTool(context.Background(), "news__get_news", nil)
 	if err1 != nil || err2 != nil || !strings.Contains(a, "server crypto") || !strings.Contains(b, "server news") {
 		t.Fatalf("composed calls: %q %v / %q %v", a, err1, b, err2)
 	}
-	if _, err := cm.CallTool("calendar__get_events", nil); !errors.Is(err, ErrToolNotFound) {
+	if _, err := cm.CallTool(context.Background(), "calendar__get_events", nil); !errors.Is(err, ErrToolNotFound) {
 		t.Fatalf("failed server's tools must not be callable: %v", err)
 	}
 }

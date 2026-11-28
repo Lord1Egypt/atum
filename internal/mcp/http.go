@@ -37,6 +37,8 @@ type HTTPClient struct {
 	nextID  atomic.Int64
 	tools   []Tool
 	running atomic.Bool
+	// slots bounds concurrent tool calls to this server.
+	slots chan struct{}
 }
 
 // NewHTTPClient validates the endpoint and returns a client. token may be
@@ -67,7 +69,8 @@ func NewHTTPClient(name, endpoint, token string, headers map[string]string, time
 		timeout = DefaultCallTimeout
 	}
 	return &HTTPClient{
-		name: name, url: endpoint, token: token, headers: headers, timeout: timeout,
+		slots: make(chan struct{}, maxConcurrentCalls),
+		name:  name, url: endpoint, token: token, headers: headers, timeout: timeout,
 		http: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
@@ -82,7 +85,7 @@ func (c *HTTPClient) Stop()           { c.running.Store(false) }
 // Start performs initialize, notifications/initialized and tools/list.
 func (c *HTTPClient) Start() error {
 	c.running.Store(true)
-	if _, err := c.call("initialize", map[string]any{
+	if _, err := c.call(context.Background(), "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "atum", "version": "0.4.0"},
@@ -90,11 +93,11 @@ func (c *HTTPClient) Start() error {
 		c.Stop()
 		return fmt.Errorf("mcp %s: initialize: %w", c.name, err)
 	}
-	if err := c.post(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}, 0, nil); err != nil {
+	if err := c.post(context.Background(), map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}, 0, nil); err != nil {
 		c.Stop()
 		return fmt.Errorf("mcp %s: initialized: %w", c.name, err)
 	}
-	res, err := c.call("tools/list", nil)
+	res, err := c.call(context.Background(), "tools/list", nil)
 	if err != nil {
 		c.Stop()
 		return fmt.Errorf("mcp %s: tools/list: %w", c.name, err)
@@ -111,16 +114,25 @@ func (c *HTTPClient) Start() error {
 	return nil
 }
 
+// maxConcurrentCalls bounds in-flight tool calls per HTTP MCP server.
+const maxConcurrentCalls = 4
+
 // CallTool invokes a tool and returns its text content, bounded like stdio.
-func (c *HTTPClient) CallTool(name string, args map[string]any) (string, error) {
-	res, err := c.call("tools/call", map[string]any{"name": name, "arguments": args})
+func (c *HTTPClient) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	res, err := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		return "", err
 	}
 	return toolText(name, res)
 }
 
-func (c *HTTPClient) call(method string, params any) (any, error) {
+func (c *HTTPClient) call(ctx context.Context, method string, params any) (any, error) {
 	if !c.running.Load() {
 		return nil, fmt.Errorf("%w: %s", ErrNotRunning, c.name)
 	}
@@ -130,7 +142,7 @@ func (c *HTTPClient) call(method string, params any) (any, error) {
 		req["params"] = params
 	}
 	var out rpcReply
-	if err := c.post(req, id, &out); err != nil {
+	if err := c.post(ctx, req, id, &out); err != nil {
 		return nil, err
 	}
 	if out.Error != nil {
@@ -147,9 +159,9 @@ type rpcReply struct {
 
 // post sends one JSON-RPC message. For requests (id > 0) it reads the reply
 // with that ID from a JSON body or an SSE stream.
-func (c *HTTPClient) post(msg any, id int64, out *rpcReply) error {
+func (c *HTTPClient) post(parent context.Context, msg any, id int64, out *rpcReply) error {
 	body, _ := json.Marshal(msg)
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
