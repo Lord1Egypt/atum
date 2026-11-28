@@ -69,6 +69,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 
 	r := chi.NewRouter()
 	r.Use(requestLogger)
+	r.Use(securityHeaders)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(120 * time.Second))
 	r.Use(cors.Handler(cors.Options{

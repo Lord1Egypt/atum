@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestApplyEnv(t *testing.T) {
 	t.Setenv("ATUM_BIND_HOST", "0.0.0.0")
@@ -23,5 +26,20 @@ func TestApplyEnv(t *testing.T) {
 	c, _ = Load("")
 	if err := c.ApplyEnv(); err == nil {
 		t.Fatal("invalid port must be an error")
+	}
+}
+
+// The config file can hold credentials, so Save writes it owner-only, even
+// when the file existed with wider permissions.
+func TestSaveIsPrivate(t *testing.T) {
+	p := t.TempDir() + "/atum.yaml"
+	os.WriteFile(p, []byte("server: {}\n"), 0o644)
+	c, _ := Load("")
+	if err := Save(c, p); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(p)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode().Perm())
 	}
 }

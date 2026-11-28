@@ -238,7 +238,7 @@ async function handleStatus(apiBase: string) {
 
     // Try to get config
     try {
-      const configResp = await fetch(`${apiBase}/api/v1/config`);
+      const configResp = await fetch(`${apiBase}/api/v1/config`, { headers: authHeaders() });
       const cfg = (await configResp.json()) as any;
 
       console.log(`  Mode:      ${cfg.risk?.default_mode || "paper"}`);

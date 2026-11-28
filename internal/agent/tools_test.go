@@ -182,3 +182,15 @@ func (c *connectedLive) IsConnected() bool { return true }
 func (c *connectedLive) Capabilities() adapter.AdapterCaps {
 	return adapter.AdapterCaps{Name: "binance"}
 }
+
+// Model-controlled tool parameters are bounded like the HTTP API.
+func TestBacktestToolBounds(t *testing.T) {
+	tr := NewToolRegistry(nil, nil, nil, nil)
+	for _, in := range []map[string]any{
+		{"symbol": "X", "days": 100000000.0}, {"symbol": "X", "days": -1.0}, {"symbol": "X", "capital": -5.0},
+	} {
+		if r := tr.Execute(context.Background(), ToolCall{ID: "1", Name: "backtest", Input: in}); !r.IsError || !strings.Contains(r.Content, "must be") {
+			t.Errorf("%v: %+v", in, r)
+		}
+	}
+}

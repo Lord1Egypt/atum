@@ -57,14 +57,17 @@ Offline evidence only. "PASS (partial)" means the listed part passes and the res
 | G1 virtual accounting, risk, security | PASS (offline) | gateway, ledger, auth and concurrency tests; external-execution denial tests |
 | G2 Docker, config, offline workflow | PASS (amd64) | `scripts/smoke-offline.sh`; arm64 build NOT RUN; hosted CI NOT RUN |
 | G2A clean onboarding / System Doctor | PASS (offline) | `atum doctor` (#19), READY in the container; invalid-config cases unit tested |
-| G3 data and MCP | PASS (partial) | stdio MCP hardened; Streamable HTTP, cTrader connector BLOCKED (credentials) / not built |
-| G4 model registry | PASS (partial) | Chat Completions plus registry, mock round trips; Responses API, monetary budgets not built; live providers BLOCKED |
+| G3 data and MCP | PASS (partial) | stdio and Streamable HTTP MCP hardened; five-server composition test; cTrader connector not built (credentials needed) |
+| G4 model registry | PASS (offline) | Chat Completions, Responses, Anthropic, Gemini; prices and per-experiment token/USD caps; live providers BLOCKED (credentials) |
 | G5 autonomous runtime | PASS (partial) | experiments, triggers, restart and stop; ten parallel sessions not yet demonstrated (limit is `experiments.max_running`) |
-| G5D virtual accounts API | PASS (partial) | read-only API; create/archive/reset endpoints not built |
+| G5D virtual accounts | PASS (partial) | several isolated accounts from config, read-only API with CSV export; archive/reset endpoints not built |
 | G5H persona prompts | PASS (partial) | 7 versioned prompts; behavior comparison with real models NOT RUN |
-| G5C five-server MCP, G5E/F/G, G5I/J | NOT RUN | not built |
-| G6 arena, G6A–G6M workbench, PineTS, strategy ensemble | NOT RUN | not built; PineTS needs an AGPL licensing decision |
-| G7 release, G7A–G7E security sweep, DR, deployment controller | NOT RUN | security fixes so far are listed per PR; no final sweep yet |
+| G5C five-server MCP | PASS (offline) | `TestFiveServerComposition` (3 stdio + 2 HTTP) |
+| G5E/F/G, G5I/J | NOT RUN | not built |
+| G6 evaluation | PASS (partial) | train/validation/held-out harness with baselines, CLI and API; no walk-forward re-fitting yet |
+| G6A–G6M workbench, PineTS, strategy ensemble | NOT RUN | not built; PineTS needs an AGPL licensing decision |
+| G7A security sweep | PASS (with residual risks) | docs/SECURITY-AUDIT.md: 11 fixes, secret scan clean, 0 JS advisories; govulncheck NOT RUN |
+| G7 release, G7B–G7E, DR, deployment controller | NOT RUN | not built |
 
 **Verdict (RD-001 criteria): NOT RESEARCH READY.** It is ready for owner review and offline experimentation, not for research conclusions. No profitability claim of any kind follows from this work.
 
@@ -74,7 +77,7 @@ Offline evidence only. "PASS (partial)" means the listed part passes and the res
 2. **The `openrouter/...` behavior change (#8).** Configs that use OpenRouter now need an explicit `providers:` entry. RD-002 requires this; tell me if you want a migration note instead.
 3. **Credentials for the first live tests.** cTrader read-only (OAuth `accounts` scope), one model provider with a spend limit, and your MCP servers' tool names for `allow_tools`. None of these have been used or requested so far.
 4. **PineTS licensing (AGPL-3.0).** Needed before any section-15 work. Options: keep it out, run it only as an isolated optional profile, or buy the commercial license.
-5. **A Gitea Actions runner on ThothOS**, so `.github/workflows/ci.yml` runs on every PR. Without it, CI is NOT RUN.
+5. **CI runner.** A Gitea Actions runner now runs on the laptop (docs/CI.md), and runs 16 and 17 passed. Moving it to ThothOS needs SSH key access there.
 
 ## 5. What not to build (and why)
 

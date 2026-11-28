@@ -29,6 +29,18 @@ const (
 type PriceCallback func(price adapter.Price)
 
 // Adapter implements the TradingAdapter interface for Binance.
+// restClient bounds every REST call; redirects are not followed so signed
+// requests are never replayed against another host.
+var restClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// maxRESTBody caps a REST response body.
+const maxRESTBody = 16 << 20
+
 type Adapter struct {
 	apiKey    string
 	apiSecret string
@@ -556,13 +568,13 @@ func (a *Adapter) publicGet(ctx context.Context, path string, params url.Values)
 		return nil, err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -598,13 +610,13 @@ func (a *Adapter) signedRequest(ctx context.Context, method, path string, params
 	}
 	req.Header.Set("X-MBX-APIKEY", a.apiKey)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}

@@ -314,7 +314,12 @@ func Save(cfg *Config, path string) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	return os.WriteFile(path, data, 0644)
+	// The config file can hold credentials (for example when the vault is
+	// unavailable), so it is private to the owner.
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 // SetField sets a config value by dot-separated key path (e.g. "server.port", "risk.max_leverage")

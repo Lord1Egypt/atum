@@ -86,3 +86,16 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g5b-dashboard-experiments | `bun run build` (web, oven/bun 1.3.14) | 0 | `tsc -b` and vite build pass |
 | claude/g5b-dashboard-experiments | `go test -race -count=1 ./...` | 0 | all packages ok |
 | claude/g5b-dashboard-experiments | `scripts/smoke-offline.sh` | 0 | PASS |
+
+## Final validation after the security audit: 2026-11-28
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g7a-security-audit | `go mod verify`, `go vet ./...`, `go test -race -count=1 ./...` (go1.25.14) | 0 | all packages ok |
+| claude/g7a-security-audit | web `bun install --frozen-lockfile && bun run build`, `bun audit` | 0 | built; 0 vulnerabilities (was 23) |
+| claude/g7a-security-audit | cli and plugins/runtime `bun test`, `bun audit` | 0 | 47/47 and 158/158 pass; 0 vulnerabilities |
+| claude/g7a-security-audit | `docker compose build` (golang 1.25.14 base) | 0 | ~25.5 MB, user 65532 |
+| claude/g7a-security-audit | `scripts/smoke-offline.sh` | 0 | PASS (doctor, health, auth, origin, dashboard, scripted order, restart, experiment, accounts/CSV, backup, no token in logs) |
+| claude/g7a-security-audit | `scripts/ui_check.py` (headless Chromium) | 0 | PASS, no page errors |
+| claude/ci-gitea-runner and later | Gitea Actions runs 16 and 17 (self-hosted runner) | success | go and bun jobs passed; docker job skipped by design |
+| — | govulncheck, gosec, image scan | NOT RUN | blocked by session automation policy; see SECURITY-AUDIT.md R-3 |

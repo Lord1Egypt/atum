@@ -377,6 +377,9 @@ func (tr *ToolRegistry) execGetCandles(ctx context.Context, call ToolCall) ToolR
 	if limit > 200 {
 		limit = 200
 	}
+	if limit < 1 {
+		limit = 1
+	}
 	candles, err := adp.GetCandles(ctx, symbol, timeframe, limit)
 	if err != nil {
 		return ToolResult{ID: call.ID, Content: fmt.Sprintf("failed to get candles: %v", err), IsError: true}
@@ -731,6 +734,12 @@ func (tr *ToolRegistry) execBacktest(ctx context.Context, call ToolCall) ToolRes
 	capital := getFloat(call.Input, "capital", 10000)
 	exchange := getString(call.Input, "exchange", "binance")
 
+	if days < 1 || days > 3650 {
+		return ToolResult{ID: call.ID, Content: "days must be between 1 and 3650", IsError: true}
+	}
+	if !(capital > 0) || capital > 1e12 {
+		return ToolResult{ID: call.ID, Content: "capital must be a positive number up to 1e12", IsError: true}
+	}
 	if tr.db == nil {
 		return ToolResult{ID: call.ID, Content: "database not available for backtest", IsError: true}
 	}

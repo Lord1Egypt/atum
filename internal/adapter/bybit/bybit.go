@@ -31,6 +31,18 @@ const (
 type PriceCallback func(price adapter.Price)
 
 // Adapter implements the TradingAdapter interface for Bybit.
+// restClient bounds every REST call; redirects are not followed so signed
+// requests are never replayed against another host.
+var restClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// maxRESTBody caps a REST response body.
+const maxRESTBody = 16 << 20
+
 type Adapter struct {
 	apiKey    string
 	apiSecret string
@@ -628,13 +640,13 @@ func (a *Adapter) publicGet(ctx context.Context, path string, params url.Values)
 		return nil, err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -669,13 +681,13 @@ func (a *Adapter) signedGet(ctx context.Context, path string, params url.Values)
 	req.Header.Set("X-BAPI-TIMESTAMP", timestamp)
 	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -712,13 +724,13 @@ func (a *Adapter) signedPost(ctx context.Context, path string, bodyMap map[strin
 	req.Header.Set("X-BAPI-TIMESTAMP", timestamp)
 	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}

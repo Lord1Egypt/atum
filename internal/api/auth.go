@@ -94,6 +94,19 @@ func rejectForeignOrigins(allowed []string) func(http.Handler) http.Handler {
 	}
 }
 
+// securityHeaders forbids framing (clickjacking) and MIME sniffing on every
+// response.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requestLogger logs method, path, status and duration. It omits the query
 // string, which may carry an access token or provider parameters.
 func requestLogger(next http.Handler) http.Handler {

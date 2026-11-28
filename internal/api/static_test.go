@@ -99,3 +99,14 @@ func TestDashboardAssetsAndSameOriginOnAnyPort(t *testing.T) {
 		t.Fatalf("lookalike origin on API: %d", c)
 	}
 }
+
+func TestSecurityHeaders(t *testing.T) {
+	srv := newStaticServer(t)
+	for _, p := range []string{"/", "/api/v1/system/health", "/api/v1/exchanges"} {
+		w := do(srv, "GET", p, "", "")
+		if w.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: headers %v", p, w.Header())
+		}
+	}
+}

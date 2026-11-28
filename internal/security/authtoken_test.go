@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,5 +65,49 @@ func TestLoadOrCreateAuthTokenPrecedenceAndValidation(t *testing.T) {
 	t.Setenv("ATUM_AUTH_SECRET_FILE", filepath.Join(dir, "missing"))
 	if _, _, err := LoadOrCreateAuthToken(dir); err == nil {
 		t.Fatal("missing secret file must be an error, not a silent fallback")
+	}
+}
+
+// Vaults written before the iteration count was stored (100k) still open,
+// and are re-keyed to the current count with a fresh salt on the next save.
+func TestVaultLegacyUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v.enc")
+	legacy := &Vault{path: path, salt: make([]byte, saltSize), iters: legacyIterations, data: map[string]map[string]string{"x": {"k": "v"}}}
+	legacy.key = deriveKey("pw", legacy.salt, legacyIterations)
+	if err := legacy.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an old file: no iterations field.
+	raw, _ := os.ReadFile(path)
+	var vf map[string]any
+	json.Unmarshal(raw, &vf)
+	delete(vf, "iterations")
+	raw, _ = json.Marshal(vf)
+	os.WriteFile(path, raw, 0o600)
+
+	v, err := OpenVault(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := v.Get("x", "k"); got != "v" || v.iters != pbkdf2Iterations {
+		t.Fatalf("value %q iters %d", got, v.iters)
+	}
+	if err := v.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(path)
+	json.Unmarshal(raw, &vf)
+	if vf["iterations"].(float64) != pbkdf2Iterations {
+		t.Fatalf("saved iterations %v", vf["iterations"])
+	}
+	if _, err := OpenVault(path, "wrong"); err == nil {
+		t.Fatal("wrong password must fail")
+	}
+	again, err := OpenVault(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := again.Get("x", "k"); got != "v" {
+		t.Fatalf("after upgrade: %q", got)
 	}
 }

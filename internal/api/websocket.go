@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/gorilla/websocket"
@@ -165,11 +166,26 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 // readPump reads messages from the WebSocket connection. It handles subscribe
 // messages that let clients choose which event types they receive.
+// WebSocket limits: client messages are small subscribe requests.
+const (
+	wsMaxMessage       = 8 << 10
+	wsMaxSubscriptions = 64
+	wsMaxTopicLen      = 128
+	wsPongWait         = 60 * time.Second
+	wsPingEvery        = 50 * time.Second
+	wsWriteWait        = 10 * time.Second
+)
+
 func (c *Client) readPump() {
 	defer func() {
 		c.hub.unregister <- c
 		c.conn.Close()
 	}()
+	c.conn.SetReadLimit(wsMaxMessage)
+	c.conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	c.conn.SetPongHandler(func(string) error {
+		return c.conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
 	for {
 		_, message, err := c.conn.ReadMessage()
 		if err != nil {
@@ -180,21 +196,41 @@ func (c *Client) readPump() {
 			continue
 		}
 		if msg.Type == "subscribe" {
-			if eventType, ok := msg.Data.(string); ok {
+			if eventType, ok := msg.Data.(string); ok && eventType != "" && len(eventType) <= wsMaxTopicLen {
 				c.mu.Lock()
-				c.subscriptions[eventType] = true
+				if len(c.subscriptions) < wsMaxSubscriptions {
+					c.subscriptions[eventType] = true
+				}
 				c.mu.Unlock()
 			}
 		}
+		c.conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	}
 }
 
 // writePump pumps messages from the send channel to the WebSocket connection.
 func (c *Client) writePump() {
-	defer c.conn.Close()
-	for msg := range c.send {
-		if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-			break
+	ping := time.NewTicker(wsPingEvery)
+	defer func() {
+		ping.Stop()
+		c.conn.Close()
+	}()
+	for {
+		select {
+		case msg, ok := <-c.send:
+			c.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if !ok {
+				c.conn.WriteMessage(websocket.CloseMessage, nil)
+				return
+			}
+			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-ping.C:
+			c.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
 		}
 	}
 }

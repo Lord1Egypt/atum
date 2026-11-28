@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -205,7 +206,7 @@ func serve() error {
 	}
 
 	dataDir := filepath.Dir(cfg.Database.Path)
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 
@@ -810,7 +811,7 @@ func initSetup() error {
 	fmt.Println("  [1/7] Initializing system...")
 	fmt.Println("  ─────────────────────────────")
 
-	if err := os.MkdirAll("data", 0755); err != nil {
+	if err := os.MkdirAll("data", 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 	if err := os.MkdirAll("config", 0755); err != nil {
@@ -2486,11 +2487,13 @@ func storeInVault(vaultPath, namespace string, fields map[string]string) error {
 }
 
 func httpPost(url, jsonPayload string) (bool, error) {
-	resp, err := http.Post(url, "application/json", bytes.NewBufferString(jsonPayload))
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(url, "application/json", bytes.NewBufferString(jsonPayload))
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode == 200, nil
 }
 
@@ -2541,7 +2544,7 @@ func handleBacktest(args []string) error {
 
 	// Open DB for candle cache
 	dataDir := filepath.Dir(cfg.Database.Path)
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 	db, err := database.Open(cfg.Database.Path)
