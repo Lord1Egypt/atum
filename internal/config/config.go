@@ -71,6 +71,11 @@ type MCPServerEntry struct {
 	// exposes none. Execution-like tools are never exposed.
 	AllowTools     []string `yaml:"allow_tools"`
 	TimeoutSeconds int      `yaml:"timeout_seconds"`
+	// URL selects the Streamable HTTP transport instead of a command.
+	URL string `yaml:"url,omitempty"`
+	// AuthTokenEnv names the environment variable holding a bearer token.
+	AuthTokenEnv string            `yaml:"auth_token_env,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty"`
 }
 
 type ServerConfig struct {

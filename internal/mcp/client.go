@@ -175,32 +175,7 @@ func (c *Client) CallTool(name string, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-
-	raw, _ := json.Marshal(result)
-	var callResult struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	text := string(raw)
-	if err := json.Unmarshal(raw, &callResult); err == nil && len(callResult.Content) > 0 {
-		var parts []string
-		for _, ct := range callResult.Content {
-			if ct.Type == "text" {
-				parts = append(parts, ct.Text)
-			}
-		}
-		text = strings.Join(parts, "\n")
-		if callResult.IsError {
-			return "", fmt.Errorf("mcp tool %s reported an error: %.500s", name, text)
-		}
-	}
-	if len(text) > MaxResultBytes {
-		text = text[:MaxResultBytes] + "\n[truncated by ATUM]"
-	}
-	return text, nil
+	return toolText(name, result)
 }
 
 func (c *Client) send(msg any) error {
@@ -330,8 +305,17 @@ func exposedName(server, tool string) string {
 	return n
 }
 
+// Conn is an MCP server connection (stdio or Streamable HTTP).
+type Conn interface {
+	Name() string
+	Start() error
+	Stop()
+	Tools() []Tool
+	CallTool(name string, args map[string]any) (string, error)
+}
+
 type route struct {
-	client *Client
+	client Conn
 	tool   Tool
 }
 
@@ -339,26 +323,26 @@ type route struct {
 // exposed from them.
 type ClientManager struct {
 	mu      sync.RWMutex
-	clients map[string]*Client
+	clients map[string]Conn
 	routes  map[string]route
 }
 
 // NewClientManager creates a new manager.
 func NewClientManager() *ClientManager {
 	return &ClientManager{
-		clients: make(map[string]*Client),
+		clients: make(map[string]Conn),
 		routes:  make(map[string]route),
 	}
 }
 
 // Add starts a client and exposes nothing from it (deny by default).
-func (cm *ClientManager) Add(client *Client) error {
+func (cm *ClientManager) Add(client Conn) error {
 	return cm.AddWithPolicy(client, Policy{})
 }
 
 // AddWithPolicy starts a client and exposes only its allowlisted,
 // non-execution tools under provider-safe namespaced names.
-func (cm *ClientManager) AddWithPolicy(client *Client, p Policy) error {
+func (cm *ClientManager) AddWithPolicy(client Conn, p Policy) error {
 	if err := client.Start(); err != nil {
 		return err
 	}
@@ -438,7 +422,7 @@ func (cm *ClientManager) StopAll() {
 	for _, c := range cm.clients {
 		c.Stop()
 	}
-	cm.clients = make(map[string]*Client)
+	cm.clients = make(map[string]Conn)
 	cm.routes = make(map[string]route)
 }
 

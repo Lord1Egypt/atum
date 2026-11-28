@@ -111,4 +111,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | G0-30 | Nil-safe DataLoader; unknown strategies are errors; evaluation harness with `atum evaluate --csv` and `POST /api/v1/research/evaluate` | `claude/g6-evaluation-harness` (#20), `claude/g6b-evaluate-entrypoints` (#22) | `TestDataLoaderWithoutDatabase`, `TestEvaluateEndpointValidation`, `internal/research` tests |
 
-Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.
+| G0-16 (RD2-012), G5C | MCP Streamable HTTP transport (session, SSE, bearer from env, HTTPS rule, no redirects); five-server composition test | `claude/g3b-mcp-http` (#23) | `internal/mcp/http_test.go` |
+
+Still open: G0-15 (other event triggers), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

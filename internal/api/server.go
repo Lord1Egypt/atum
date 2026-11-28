@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -91,8 +92,24 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 			if !srv.Enabled {
 				continue
 			}
-			client := mcp.NewClient(srv.Name, srv.Command, srv.Args, srv.Env)
-			client.SetTimeout(time.Duration(srv.TimeoutSeconds) * time.Second)
+			var client mcp.Conn
+			timeout := time.Duration(srv.TimeoutSeconds) * time.Second
+			if srv.URL != "" {
+				token := ""
+				if srv.AuthTokenEnv != "" {
+					token = os.Getenv(srv.AuthTokenEnv)
+				}
+				hc, err := mcp.NewHTTPClient(srv.Name, srv.URL, token, srv.Headers, timeout)
+				if err != nil {
+					fmt.Printf("MCP server %s: %v\n", srv.Name, err)
+					continue
+				}
+				client = hc
+			} else {
+				sc := mcp.NewClient(srv.Name, srv.Command, srv.Args, srv.Env)
+				sc.SetTimeout(timeout)
+				client = sc
+			}
 			if err := mcpManager.AddWithPolicy(client, mcp.Policy{Allow: srv.AllowTools}); err != nil {
 				fmt.Printf("MCP server %s: failed to connect: %v\n", srv.Name, err)
 				continue
