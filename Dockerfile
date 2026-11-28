@@ -22,7 +22,7 @@ RUN GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /o
 # Writable state directory owned by the distroless nonroot user (65532).
 RUN mkdir -p /out/state && chown 65532:65532 /out/state
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=go /out/atum /usr/local/bin/atum
 COPY --from=web /src/web/dist /usr/share/atum/web
 COPY config/docker.yaml /etc/atum/atum.yaml
