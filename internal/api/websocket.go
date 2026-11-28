@@ -27,6 +27,7 @@ type Client struct {
 
 // Hub manages a set of active WebSocket clients and broadcasts messages to them.
 type Hub struct {
+	upgrader   websocket.Upgrader
 	mu         sync.RWMutex
 	clients    map[*Client]bool
 	register   chan *Client
@@ -36,7 +37,18 @@ type Hub struct {
 
 // NewHub creates a new Hub ready for use.
 func NewHub() *Hub {
+	return NewHubWithOrigins(nil)
+}
+
+// NewHubWithOrigins creates a Hub that accepts WebSocket handshakes only from
+// the listed browser origins (or from clients that send no Origin).
+func NewHubWithOrigins(allowedOrigins []string) *Hub {
 	return &Hub{
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool {
+				return originAllowed(r.Header.Get("Origin"), allowedOrigins)
+			},
+		},
 		clients:    make(map[*Client]bool),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
@@ -130,14 +142,10 @@ func (h *Hub) SubscribeToEvents(bus *engine.EventBus, eventTypes []string) {
 	}
 }
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
-
 // HandleWebSocket is an HTTP handler that upgrades the connection to a WebSocket
 // and registers the client with the hub.
 func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("websocket: upgrade error: %v", err)
 		return

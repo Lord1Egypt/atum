@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback, useState } from 'react'
+import { withWsToken } from '../api/auth'
 
 type EventCallback = (data: Record<string, unknown>) => void
 
@@ -21,7 +22,7 @@ export function useWebSocket(): UseWebSocketReturn {
 
   const connect = useCallback(() => {
     const wsBase = DEV_BASE || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
-    const wsUrl = `${wsBase.replace(/^http/, 'ws')}/ws`
+    const wsUrl = withWsToken(`${wsBase.replace(/^http/, 'ws')}/ws`)
     const ws = new WebSocket(wsUrl)
 
     ws.onopen = () => {

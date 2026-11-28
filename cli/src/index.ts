@@ -258,9 +258,15 @@ async function handleStatus(apiBase: string) {
 
 // ─── helpers ─────────────────────────────────────────────────────────
 
+// Bearer token for the ATUM API: ATUM_AUTH_TOKEN, or the server's data/auth_token.
+function authHeaders(): Record<string, string> {
+  const token = process.env.ATUM_AUTH_TOKEN ?? "";
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function apiGet(apiBase: string, path: string, handler: (data: any) => void) {
   try {
-    const resp = await fetch(`${apiBase}${path}`);
+    const resp = await fetch(`${apiBase}${path}`, { headers: authHeaders() });
     if (!resp.ok) {
       console.error(`Error: ${resp.status} ${resp.statusText}`);
       process.exit(1);
@@ -278,7 +284,7 @@ async function apiPost(apiBase: string, path: string, body: any) {
   try {
     const resp = await fetch(`${apiBase}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify(body),
     });
     if (!resp.ok) {

@@ -60,14 +60,16 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(requestLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(120 * time.Second))
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins: []string{"*"},
+		AllowedOrigins: cfg.Server.AllowedOrigins,
 		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE"},
 		AllowedHeaders: []string{"Content-Type", "Authorization"},
 	}))
+	r.Use(rejectForeignOrigins(cfg.Server.AllowedOrigins))
+	r.Use(requireToken(cfg.Server.AuthToken))
 
 	ag := agent.New(cfg, adapters, riskEngine, mem, bus, db)
 
@@ -95,7 +97,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	llm := NewLLMHandler(ag)
 
 	// WebSocket hub for real-time data
-	hub := NewHub()
+	hub := NewHubWithOrigins(cfg.Server.AllowedOrigins)
 	go hub.Run()
 	hub.SubscribeToEvents(bus, []string{
 		"market.*",

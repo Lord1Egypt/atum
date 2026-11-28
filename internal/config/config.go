@@ -35,6 +35,18 @@ type MCPServerEntry struct {
 type ServerConfig struct {
 	Host string `yaml:"host"`
 	Port int    `yaml:"port"`
+	// AllowedOrigins lists browser origins allowed to call the API (CORS and
+	// WebSocket). Requests with any other Origin are rejected.
+	AllowedOrigins []string `yaml:"allowed_origins"`
+	// AuthToken is resolved at startup from the environment or the data
+	// directory and is never read from or written to the config file.
+	AuthToken string `yaml:"-"`
+}
+
+// DefaultAllowedOrigins covers the dashboard served by ATUM and the Vite dev server.
+var DefaultAllowedOrigins = []string{
+	"http://127.0.0.1:9090", "http://localhost:9090",
+	"http://127.0.0.1:5173", "http://localhost:5173",
 }
 
 type DatabaseConfig struct {
@@ -166,7 +178,7 @@ type AlertsConfig struct {
 
 func defaultConfig() *Config {
 	return &Config{
-		Server:   ServerConfig{Host: "127.0.0.1", Port: 9090},
+		Server:   ServerConfig{Host: "127.0.0.1", Port: 9090, AllowedOrigins: DefaultAllowedOrigins},
 		Database: DatabaseConfig{Path: "data/atum.db"},
 		Vault:    VaultConfig{Path: "data/vault.enc"},
 		Risk: RiskConfig{

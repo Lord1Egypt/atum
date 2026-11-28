@@ -185,6 +185,13 @@ func serve() error {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 
+	token, tokenSource, err := security.LoadOrCreateAuthToken(dataDir)
+	if err != nil {
+		return fmt.Errorf("api auth token: %w", err)
+	}
+	cfg.Server.AuthToken = token
+	fmt.Printf("API auth: bearer token from %s\n", tokenSource)
+
 	db, err := database.Open(cfg.Database.Path)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)

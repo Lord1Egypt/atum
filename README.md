@@ -37,6 +37,10 @@ atum serve
 
 The dashboard is served at **http://127.0.0.1:9090**.
 
+**API authentication.** Every API route except `/api/v1/system/health` and `/api/v1/system/version` needs a bearer token. On first start the server generates one in `data/auth_token` (mode 0600). You can supply your own with `ATUM_AUTH_TOKEN` or `ATUM_AUTH_SECRET_FILE` (at least 32 characters). Send it as `Authorization: Bearer <token>`. To store it in the dashboard, open the dashboard once with `#token=<token>` at the end of the URL. Browser origins are limited to `server.allowed_origins`, which by default is the local dashboard and the Vite dev server.
+
+**Fictional execution only.** Orders are accepted only by ATUM virtual venues. External exchanges are read-only market-data sources, and the execution gateway rejects any order routed to them.
+
 Requirements: Go 1.21+ and Node 18+ to build from source. The npm package builds the server binary on install when Go is present.
 
 ---

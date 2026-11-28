@@ -50,6 +50,7 @@ Severity follows AGENTS.md: P0 is a critical boundary violation or severe data c
 | G0-16 | P1 | VERIFIED (code read) | **The MCP client supports only stdio subprocesses (RD2-012).** | `internal/api/server.go:81`, `internal/mcp/client.go` |
 | G0-17 | P1 | VERIFIED (inventory) | **No Dockerfile, Compose file, `.env.example` or CI test workflow (RD2-014).** The only workflow is `claude.yml`, an owner-triggered Claude Code workflow. | |
 | G0-18 | P1 | HYPOTHESIS | The strategy-library corpus (4,405 files) has only 32 reported usable backtests (RD2-015). I have not rerun it. | `strategy-library/BACKTEST_RESULTS.md` |
+| G0-20 | P2 | VERIFIED (code read) | The TypeScript CLI calls `GET/POST /api/v1/config`, which the Go server never registers, so `config`, `risk` and `agent` commands made through the TS CLI fail with 404. | `cli/src/index.ts:81-218`, `internal/api/server.go` routes |
 | G0-19 | P2 | VERIFIED (code read) | `go.mod` marks every requirement `// indirect`. | `go.mod` |
 
 ## 4. Remediation order

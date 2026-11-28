@@ -1,8 +1,10 @@
+import { authHeaders, withWsToken } from './auth'
+
 const DEV_BASE = window.location.port === '5173' ? 'http://127.0.0.1:9090' : ''
 const API_BASE = `${DEV_BASE}/api/v1`
 
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`)
+  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders() })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     throw new Error(body.error || `HTTP ${res.status}`)
@@ -116,7 +118,7 @@ export interface WSMessage {
 
 export function connectWebSocket(onMessage: (msg: WSMessage) => void) {
   const wsBase = DEV_BASE || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
-  const wsUrl = `${wsBase.replace(/^http/, 'ws')}/ws`
+  const wsUrl = withWsToken(`${wsBase.replace(/^http/, 'ws')}/ws`)
   const ws = new WebSocket(wsUrl)
 
   ws.onmessage = (event) => {

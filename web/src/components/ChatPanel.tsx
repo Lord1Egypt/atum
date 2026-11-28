@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { authHeaders } from '../api/auth'
 
 interface ToolCall {
   id: string
@@ -281,7 +282,7 @@ export default function ChatPanel({ compact = false }: { compact?: boolean }) {
 
       const res = await fetch(`${API_BASE}/api/v1/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ messages: chatHistory }),
       })
 

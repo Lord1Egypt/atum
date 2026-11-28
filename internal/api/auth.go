@@ -1,0 +1,97 @@
+package api
+
+import (
+	"crypto/subtle"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+// publicPaths are reachable without a token: liveness and version only.
+var publicPaths = map[string]bool{
+	"/api/v1/system/health":  true,
+	"/api/v1/system/version": true,
+}
+
+// requireToken enforces a bearer token on every request except publicPaths and
+// CORS preflights. It fails closed: an empty configured token rejects all
+// protected requests. Browsers cannot set headers on WebSocket handshakes, so
+// the token may also be sent as the access_token query parameter; the request
+// logger never records query strings.
+func requireToken(token string) func(http.Handler) http.Handler {
+	expected := []byte(token)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if publicPaths[r.URL.Path] || r.Method == http.MethodOptions {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if len(expected) == 0 {
+				writeAuthError(w, http.StatusServiceUnavailable, "authentication is not configured")
+				return
+			}
+			got := ""
+			if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+				got = strings.TrimPrefix(h, "Bearer ")
+			} else if r.URL.Path == "/ws" {
+				got = r.URL.Query().Get("access_token")
+			}
+			if got == "" || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+				writeAuthError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writeAuthError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("WWW-Authenticate", `Bearer realm="atum"`)
+	w.WriteHeader(status)
+	w.Write([]byte(`{"error":"` + msg + `"}`))
+}
+
+// originAllowed reports whether a browser Origin header is on the allowlist.
+// Requests without an Origin (non-browser clients) are allowed; they still
+// need a valid token.
+func originAllowed(origin string, allowed []string) bool {
+	if origin == "" {
+		return true
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(origin, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectForeignOrigins blocks requests carrying an Origin that is not on the
+// allowlist, so a page on another site cannot drive the API from the
+// operator's browser even if it can guess the endpoints.
+func rejectForeignOrigins(allowed []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !originAllowed(r.Header.Get("Origin"), allowed) {
+				writeAuthError(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// requestLogger logs method, path, status and duration. It omits the query
+// string, which may carry an access token or provider parameters.
+func requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		start := time.Now()
+		next.ServeHTTP(ww, r)
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, ww.Status(), time.Since(start).Round(time.Microsecond))
+	})
+}
