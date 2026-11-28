@@ -22,7 +22,7 @@ The chat agent and the sub-agents resolve their model through one registry, `int
 ```yaml
 providers:
   - id: my-gateway              # used as agent.model.primary: my-gateway/<model>
-    protocol: chat_completions  # chat_completions | anthropic | gemini
+    protocol: chat_completions  # chat_completions | responses | anthropic | gemini
     base_url: https://llm.example.com/v1
     api_key_env: MY_GATEWAY_KEY # or api_key_file: /run/secrets/my_gateway_key
     headers:                    # optional extra headers (auth headers are managed by ATUM)
@@ -34,6 +34,10 @@ providers:
 ```
 
 An entry whose `id` matches a built-in replaces that built-in. This is how you point `openai` at a compatible proxy.
+
+## OpenAI Responses API
+
+`protocol: responses` uses `POST /responses`. The system prompt is sent as `instructions`, the conversation as `input`, and tools as `{"type":"function"}`. Each `function_call` output item is echoed back, followed by its `function_call_output`. `store: false` is always set, so the provider does not keep conversation state, and usage is added up from `usage.input_tokens` and `usage.output_tokens`. Sub-agents support the same protocol. A mock-server round trip is tested; a live call is NOT RUN.
 
 ## Safety rules enforced in code
 
@@ -47,7 +51,6 @@ An entry whose `id` matches a built-in replaces that built-in. This is how you p
 
 ## Not yet implemented
 
-- The OpenAI **Responses** API (`/responses`) protocol. Configuring it fails validation with an explicit error.
 - Budgets and cost accounting: per-run token/time limits, daily and monthly spend, reservations.
 - Model discovery (`/models`), capability negotiation, streaming, retries with `Retry-After`, circuit breakers.
 - Live checks against OpenCode, DeepSeek, GLM, Qwen, MiniMax or Kimi. These need your credentials and explicit approval to spend.

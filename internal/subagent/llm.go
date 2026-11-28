@@ -55,6 +55,8 @@ func newCaller(prov provider.Resolved, err error, model string, maxTokens int) *
 			c.BaseURL = prov.Endpoint("/messages")
 		case provider.ChatCompletions:
 			c.BaseURL = prov.Endpoint("/chat/completions")
+		case provider.Responses:
+			c.BaseURL = prov.Endpoint("/responses")
 		default:
 			c.BaseURL = strings.TrimRight(prov.BaseURL, "/")
 		}
@@ -73,6 +75,8 @@ func (c *LLMCaller) Call(ctx context.Context, systemPrompt, userMessage string) 
 		return c.callAnthropic(ctx, systemPrompt, userMessage)
 	case provider.ChatCompletions:
 		return c.callOpenAI(ctx, systemPrompt, userMessage)
+	case provider.Responses:
+		return c.callResponses(ctx, systemPrompt, userMessage)
 	case provider.Gemini:
 		return c.callGoogle(ctx, systemPrompt, userMessage)
 	default:
@@ -171,6 +175,44 @@ func (c *LLMCaller) callOpenAI(ctx context.Context, systemPrompt, userMessage st
 		return "", fmt.Errorf("no response from model")
 	}
 	return or.Choices[0].Message.Content, nil
+}
+
+// ─── OpenAI Responses API ────────────────────────────────────────────
+
+func (c *LLMCaller) callResponses(ctx context.Context, systemPrompt, userMessage string) (string, error) {
+	respBody, err := c.post(ctx, c.BaseURL, map[string]any{
+		"model": c.Model, "instructions": systemPrompt, "input": userMessage,
+		"max_output_tokens": c.MaxTokens, "store": false,
+	})
+	if err != nil {
+		return "", err
+	}
+	var rr struct {
+		Output []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(respBody, &rr); err != nil {
+		return "", fmt.Errorf("parse responses output: %w", err)
+	}
+	var parts []string
+	for _, o := range rr.Output {
+		if o.Type == "message" {
+			for _, ct := range o.Content {
+				if ct.Type == "output_text" {
+					parts = append(parts, ct.Text)
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "", fmt.Errorf("no text output from model")
+	}
+	return strings.Join(parts, "\n"), nil
 }
 
 // ─── Google Gemini ───────────────────────────────────────────────────

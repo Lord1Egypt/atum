@@ -21,6 +21,7 @@ type Protocol string
 
 const (
 	ChatCompletions Protocol = "chat_completions" // OpenAI-compatible /chat/completions
+	Responses       Protocol = "responses"        // OpenAI Responses API /responses
 	Anthropic       Protocol = "anthropic"        // Anthropic Messages API
 	Gemini          Protocol = "gemini"           // Google generateContent
 )
@@ -128,7 +129,7 @@ func New(spec Spec, apiKey string) (Resolved, error) {
 // fragments in the URL are rejected.
 func (s Spec) Validate() error {
 	switch s.Protocol {
-	case ChatCompletions, Anthropic, Gemini:
+	case ChatCompletions, Responses, Anthropic, Gemini:
 	default:
 		return fmt.Errorf("%w: %s: protocol %q", ErrInvalidSpec, s.ID, s.Protocol)
 	}

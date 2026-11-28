@@ -51,7 +51,7 @@ func TestValidateRejectsUnsafeSpecs(t *testing.T) {
 		"query":       {ID: "a", Protocol: ChatCompletions, BaseURL: "https://api.example/v1?key=x"},
 		"relative":    {ID: "a", Protocol: ChatCompletions, BaseURL: "/v1"},
 		"scheme":      {ID: "a", Protocol: ChatCompletions, BaseURL: "file:///etc/passwd"},
-		"protocol":    {ID: "a", Protocol: "responses", BaseURL: "https://api.example/v1"},
+		"protocol":    {ID: "a", Protocol: "completions", BaseURL: "https://api.example/v1"},
 		"auth header": {ID: "a", Protocol: ChatCompletions, BaseURL: "https://api.example/v1", Headers: map[string]string{"Authorization": "x"}},
 	}
 	for name, s := range bad {

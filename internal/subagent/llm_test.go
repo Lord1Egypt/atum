@@ -4,6 +4,8 @@ package subagent
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Lord1Egypt/atum/internal/provider"
@@ -165,5 +167,24 @@ func TestNewLLMCallerGoogle(t *testing.T) {
 	// Google URL is dynamic per-call, so BaseURL stores template base
 	if caller.BaseURL != "https://generativelanguage.googleapis.com/v1beta" {
 		t.Errorf("unexpected BaseURL: %q", caller.BaseURL)
+	}
+}
+
+func TestResponsesCaller(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			http.Error(w, "path", 404)
+			return
+		}
+		w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"risk-off"}]}]}`))
+	}))
+	defer srv.Close()
+	prov, err := provider.New(provider.Spec{ID: "x", Protocol: provider.Responses, BaseURL: srv.URL + "/v1"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := NewLLMCallerFromProvider(prov, "m", 100).Call(context.Background(), "s", "u")
+	if err != nil || out != "risk-off" {
+		t.Fatalf("%q %v", out, err)
 	}
 }

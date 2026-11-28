@@ -112,6 +112,8 @@ func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) 
 		return a.runAnthropic(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
 	case provider.ChatCompletions:
 		return a.runOpenAI(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	case provider.Responses:
+		return a.runResponses(ctx, prov, model, systemPrompt, messages, toolDefs)
 	case provider.Gemini:
 		return a.runGoogle(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
 	default:

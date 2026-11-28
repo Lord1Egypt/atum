@@ -102,3 +102,46 @@ func TestGeminiKeyNotInURL(t *testing.T) {
 		t.Fatalf("key must be in header only: query=%q header=%q", rawQuery, header)
 	}
 }
+
+func TestResponsesProtocolToolRoundTrip(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body struct {
+			Instructions string           `json:"instructions"`
+			Input        []map[string]any `json:"input"`
+			Store        *bool            `json:"store"`
+			Tools        []map[string]any `json:"tools"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if r.URL.Path != "/v1/responses" || body.Store == nil || *body.Store || body.Instructions == "" || len(body.Tools) == 0 || body.Tools[0]["type"] != "function" {
+			http.Error(w, "bad request shape", 400)
+			return
+		}
+		if calls == 1 {
+			w.Write([]byte(`{"model":"m-1","output":[{"type":"reasoning","summary":[]},{"type":"function_call","call_id":"fc_1","name":"get_balances","arguments":"{\"exchange\":\"paper\"}"}],"usage":{"input_tokens":7,"output_tokens":3}}`))
+			return
+		}
+		n := len(body.Input)
+		if n < 2 || body.Input[n-2]["type"] != "function_call" || body.Input[n-1]["type"] != "function_call_output" || body.Input[n-1]["call_id"] != "fc_1" ||
+			!strings.Contains(body.Input[n-1]["output"].(string), "10000") {
+			http.Error(w, "missing function_call_output", 400)
+			return
+		}
+		w.Write([]byte(`{"model":"m-1","output":[{"type":"message","content":[{"type":"output_text","text":"10000 USDT"}]}],"usage":{"input_tokens":9,"output_tokens":2}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("RESP_KEY", "k")
+	cfg, _ := config.Load("")
+	cfg.Providers = []provider.Spec{{ID: "oai", Protocol: provider.Responses, BaseURL: srv.URL + "/v1", APIKeyEnv: "RESP_KEY"}}
+	cfg.Agent.Model.Primary = "oai/m-1"
+	sim := simulation.New("paper", 10000)
+	a := New(cfg, map[string]adapter.TradingAdapter{"paper": sim}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
+	resp, err := a.Run(context.Background(), []Message{{Role: "user", Content: "balance?"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "10000 USDT" || len(resp.ToolsUsed) != 1 || resp.Usage.InputTokens != 16 || resp.Usage.OutputTokens != 5 {
+		t.Fatalf("unexpected %+v %+v", resp, resp.Usage)
+	}
+}
