@@ -264,3 +264,40 @@ func TestRecoveryFailureIsReported(t *testing.T) {
 		t.Fatal("recovery failure must be reported")
 	}
 }
+
+// Rapid start/pause/resume/stop cycles never run two workers at once, never
+// lose the final state and never leave a reservation outstanding (A04).
+func TestRapidLifecycleTransitions(t *testing.T) {
+	r := &fakeRunner{callsPerRun: 2}
+	m := newManager(t, r, "")
+	e, _ := m.Create(spec(10_000))
+	for i := 0; i < 60; i++ {
+		if _, err := m.Start(e.ID); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		if i%3 == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := m.Pause(e.ID); err != nil && !errors.Is(err, ErrTransition) {
+			t.Fatalf("pause %d: %v", i, err)
+		}
+		waitStatus(t, m, e.ID, Paused)
+	}
+	m.Start(e.ID)
+	m.Stop(e.ID)
+	final := waitStatus(t, m, e.ID, Stopped)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		n := len(m.runs)
+		m.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got, _ := m.Get(e.ID)
+	if r.maxActive.Load() != 1 || got.TokensReserved != 0 || got.Status != Stopped || final.Generation < 120 {
+		t.Fatalf("maxActive %d reserved %d status %s generation %d", r.maxActive.Load(), got.TokensReserved, got.Status, final.Generation)
+	}
+}
