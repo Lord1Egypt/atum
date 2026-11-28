@@ -60,6 +60,7 @@ Severity follows AGENTS.md: P0 is a critical boundary violation or severe data c
 | G0-27 | P1 | VERIFIED (browser) | Introduced in G1-c and fixed before merge: the global origin filter also covered static assets. Module scripts and CSS are fetched with an `Origin` header, so on any port other than the default the dashboard loaded blank (403 on its JS bundle). Same-origin API calls on such ports were also refused. | `internal/api/server.go` (G1-c) |
 | G0-28 | **P0** | VERIFIED (test + browser) | **Fictional orders failed under concurrency.** The ledger `Fill` used a deferred transaction (read, then write). In WAL mode, a commit by another connection in between makes the upgrade fail immediately with `SQLITE_BUSY`, without the busy wait: 197 of 200 fills failed against concurrent writers, and an experiment's first order failed in the container. | `internal/database/db.go` DSN, `internal/ledger/store.go` |
 | G0-29 | P2 | VERIFIED (browser) | `PositionsTable` mapped `side === 'long'` to Long, but the server sends `BUY`, so every long position would show as Short. P&L had no minus sign and no rounding. | `web/src/components/PositionsTable.tsx` |
+| G0-30 | P1 | VERIFIED (test) | `POST /api/v1/backtest` built `DataLoader` with a nil database, so the cache read dereferenced a nil `*sql.DB` and every request panicked (500 from the recoverer). `GetBuiltinStrategy` silently ran RSI for unknown or misspelled names. | `internal/api/server.go`, `internal/backtest/data.go`, `internal/backtest/strategy.go` |
 | G0-19 | P2 | VERIFIED (code read) | `go.mod` marks every requirement `// indirect`. | `go.mod` |
 
 ## 4. Remediation order
@@ -107,5 +108,7 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 | G5H (part) | Reviewed, embedded, versioned core and 7 persona prompts; persona selected per experiment with server-recorded version; stale versions refused; `/api/v1/personas`; Runs selector | `claude/g5h-persona-prompts` (#17) | `internal/prompts` tests, `TestPersonaPromptAndVersionRecorded`, ui_check PASS |
 
 | G2A (L01) | `atum doctor`: offline installation checks with READY/DEGRADED/BLOCKED; runs in the container; part of the smoke test | `claude/g2a-doctor` (#19) | `cmd/atum/doctor_test.go`, container run READY |
+
+| G0-30 | Nil-safe DataLoader; unknown strategies are errors; evaluation harness with `atum evaluate --csv` and `POST /api/v1/research/evaluate` | `claude/g6-evaluation-harness` (#20), `claude/g6b-evaluate-entrypoints` (#22) | `TestDataLoaderWithoutDatabase`, `TestEvaluateEndpointValidation`, `internal/research` tests |
 
 Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

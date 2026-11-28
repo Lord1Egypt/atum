@@ -153,6 +153,9 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 
 		// Fictional accounts (read-only)
 		s.routeAccounts(r)
+
+		// Strategy evaluation (train/validation/held-out with baselines)
+		s.routeResearch(r)
 	})
 
 	// WebSocket endpoint

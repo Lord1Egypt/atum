@@ -94,6 +94,8 @@ func main() {
 		err = healthcheck()
 	case "doctor":
 		err = doctor()
+	case "evaluate":
+		err = evaluateCmd(os.Args[2:])
 	case "auth-token":
 		err = printAuthToken()
 	case "backup":
@@ -140,6 +142,7 @@ Core:
   serve                  Start the Atum server
   healthcheck            Exit 0 if the local server is healthy (container probe)
   doctor                 Check configuration, storage, ledger, quotes, model and MCP setup
+  evaluate --csv F ...   Compare strategies on train/validation/held-out windows
   auth-token             Print the API bearer token
   backup <file>          Write a consistent SQLite snapshot (safe while serving)
   init                   Interactive setup wizard (configure everything)

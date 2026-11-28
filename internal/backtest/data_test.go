@@ -133,3 +133,13 @@ func TestTimeframeToDuration(t *testing.T) {
 		})
 	}
 }
+
+// Regression for G0-30: a loader without a database (used by the API) must
+// not panic; it simply has no cache.
+func TestDataLoaderWithoutDatabase(t *testing.T) {
+	l := NewDataLoader(nil, nil)
+	c, err := l.LoadCandles(context.Background(), "X", "1h", time.Now().Add(-time.Hour), time.Now())
+	if err != nil || len(c) != 0 {
+		t.Fatalf("%v %v", c, err)
+	}
+}

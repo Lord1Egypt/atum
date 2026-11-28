@@ -77,6 +77,9 @@ func (d *DataLoader) LoadCandles(ctx context.Context, symbol, timeframe string, 
 }
 
 func (d *DataLoader) loadFromCache(_ context.Context, symbol, timeframe string, from, to time.Time) ([]adapter.Candle, error) {
+	if d.db == nil {
+		return nil, nil // no cache configured
+	}
 	rows, err := d.db.Query(
 		`SELECT timestamp, open, high, low, close, volume
 		 FROM candle_cache
@@ -131,6 +134,9 @@ func (d *DataLoader) fetchFromExchange(ctx context.Context, symbol, timeframe st
 }
 
 func (d *DataLoader) writeToCache(_ context.Context, symbol, timeframe string, candles []adapter.Candle) error {
+	if d.db == nil {
+		return nil // no cache configured
+	}
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
@@ -223,4 +224,27 @@ func datasetHash(c []adapter.Candle) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Strategies resolves built-in strategy names. Unknown names are an error;
+// an empty list means all built-ins.
+func Strategies(names []string) (map[string]backtest.StrategyRunner, error) {
+	if len(names) == 0 {
+		names = backtest.BuiltinStrategies
+	}
+	out := map[string]backtest.StrategyRunner{}
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		s := backtest.GetBuiltinStrategy(n)
+		if s == nil {
+			return nil, fmt.Errorf("unknown strategy %q (built-in: %s)", n, strings.Join(backtest.BuiltinStrategies, ", "))
+		}
+		out[n] = s
+	}
+	return out, nil
+}
+
+// DefaultCosts returns the shared cost model.
+func DefaultCosts() backtest.BacktestConfig {
+	return backtest.BacktestConfig{MakerFee: backtest.DefaultMakerFee, TakerFee: backtest.DefaultTakerFee, Slippage: backtest.DefaultSlippage}
 }
