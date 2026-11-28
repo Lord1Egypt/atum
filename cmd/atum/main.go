@@ -88,6 +88,12 @@ func main() {
 		fmt.Printf("Atum %s\n", internal.Version)
 	case "serve":
 		err = serve()
+	case "healthcheck":
+		err = healthcheck()
+	case "auth-token":
+		err = printAuthToken()
+	case "backup":
+		err = backupDatabase(os.Args[2:])
 	case "init":
 		err = initSetup()
 	case "config":
@@ -128,6 +134,9 @@ Usage: atum <command> [options]
 
 Core:
   serve                  Start the Atum server
+  healthcheck            Exit 0 if the local server is healthy (container probe)
+  auth-token             Print the API bearer token
+  backup <file>          Write a consistent SQLite snapshot (safe while serving)
   init                   Interactive setup wizard (configure everything)
   version                Show version
   status                 Show system status
@@ -181,6 +190,9 @@ func serve() error {
 	if err != nil {
 		fmt.Printf("Warning: Could not load config from %s, using defaults\n", configPath)
 		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return fmt.Errorf("environment: %w", err)
 	}
 
 	dataDir := filepath.Dir(cfg.Database.Path)
@@ -525,6 +537,105 @@ func serve() error {
 	return nil
 }
 
+// healthcheck exits non-zero unless the local server reports healthy. It
+// exists for container health checks in images without curl.
+func healthcheck() error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/v1/system/health", cfg.Server.Port))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("health status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// printAuthToken prints the API token for the operator (for example via
+// "docker compose exec atum atum auth-token"). It is never logged by serve.
+func printAuthToken() error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	token, _, err := security.LoadOrCreateAuthToken(filepath.Dir(cfg.Database.Path))
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	return nil
+}
+
+// backupDatabase writes a transactionally consistent copy of the database
+// with VACUUM INTO, which is safe while the server is running (copying the
+// live WAL database file is not). The copy is verified before returning.
+func backupDatabase(args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: atum backup <destination-file>")
+	}
+	dest := filepath.Clean(args[0])
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("%s already exists; refusing to overwrite", dest)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	src, err := database.Open(cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if _, err := src.Exec(`VACUUM INTO ?`, dest); err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	if err := os.Chmod(dest, 0o600); err != nil {
+		return err
+	}
+
+	copyDB, err := database.Open(dest)
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	defer copyDB.Close()
+	var check string
+	if err := copyDB.QueryRow(`PRAGMA integrity_check`).Scan(&check); err != nil || check != "ok" {
+		return fmt.Errorf("verify backup: integrity_check=%q err=%v", check, err)
+	}
+	store, err := ledger.NewStore(copyDB)
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	accounts, err := store.Accounts(context.Background())
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	for _, a := range accounts {
+		if err := store.Reconcile(context.Background(), a.ID); err != nil {
+			return fmt.Errorf("verify backup: account %s: %w", a.Name, err)
+		}
+	}
+	fmt.Printf("Backup written to %s (integrity ok, %d virtual accounts reconciled)\n", dest, len(accounts))
+	return nil
+}
+
 // openVirtualVenue opens (or creates once) the configured fictional account
 // and binds it to its read-only quote source.
 func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]adapter.TradingAdapter) (*ledger.Venue, error) {
@@ -559,7 +670,15 @@ func openVirtualVenue(db *sql.DB, vc config.VirtualConfig, adapters map[string]a
 	}
 
 	var quotes ledger.QuoteSource
-	if vc.QuoteSource != "" {
+	if vc.QuoteSource == "synthetic" {
+		sc := vc.Synthetic
+		syn, err := ledger.NewSyntheticQuotes(sc.Seed, time.Duration(sc.IntervalSeconds)*time.Second, sc.SpreadBps, sc.Volatility, sc.Symbols)
+		if err != nil {
+			return nil, err
+		}
+		quotes = syn
+		fmt.Printf("Quotes: SYNTHETIC deterministic random walk (seed %d) for %v; not market data\n", sc.Seed, syn.Symbols())
+	} else if vc.QuoteSource != "" {
 		src, ok := adapters[vc.QuoteSource]
 		if !ok {
 			return nil, fmt.Errorf("virtual.quote_source %q is not a configured exchange", vc.QuoteSource)

@@ -30,9 +30,20 @@ type VirtualConfig struct {
 	QuoteAsset     string `yaml:"quote_asset"`
 	InitialBalance string `yaml:"initial_balance"`
 	FeeRate        string `yaml:"fee_rate"`
-	// QuoteSource names a configured exchange used as read-only price feed.
-	// Empty means no quotes, so every virtual order is rejected.
-	QuoteSource string `yaml:"quote_source"`
+	// QuoteSource names a configured exchange used as read-only price feed,
+	// or "synthetic" for the deterministic offline generator below. Empty
+	// means no quotes, so every virtual order is rejected.
+	QuoteSource string          `yaml:"quote_source"`
+	Synthetic   SyntheticConfig `yaml:"synthetic"`
+}
+
+// SyntheticConfig parameterizes the offline synthetic quote generator.
+type SyntheticConfig struct {
+	Seed            uint64             `yaml:"seed"`
+	IntervalSeconds int                `yaml:"interval_seconds"`
+	SpreadBps       float64            `yaml:"spread_bps"`
+	Volatility      float64            `yaml:"volatility"`
+	Symbols         map[string]float64 `yaml:"symbols"`
 }
 
 type MCPConfig struct {
@@ -53,6 +64,8 @@ type ServerConfig struct {
 	// AllowedOrigins lists browser origins allowed to call the API (CORS and
 	// WebSocket). Requests with any other Origin are rejected.
 	AllowedOrigins []string `yaml:"allowed_origins"`
+	// StaticDir, when set, is the built dashboard served at "/".
+	StaticDir string `yaml:"static_dir"`
 	// AuthToken is resolved at startup from the environment or the data
 	// directory and is never read from or written to the config file.
 	AuthToken string `yaml:"-"`
@@ -197,6 +210,10 @@ func defaultConfig() *Config {
 		Virtual: VirtualConfig{
 			Enabled: true, Account: "paper", QuoteAsset: "USDT",
 			InitialBalance: "10000", FeeRate: "0.001",
+			Synthetic: SyntheticConfig{
+				Seed: 1, IntervalSeconds: 5, SpreadBps: 2, Volatility: 0.0005,
+				Symbols: map[string]float64{"BTC/USDT": 65000, "ETH/USDT": 3200},
+			},
 		},
 		Database: DatabaseConfig{Path: "data/atum.db"},
 		Vault:    VaultConfig{Path: "data/vault.enc"},

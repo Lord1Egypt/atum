@@ -353,3 +353,36 @@ func TestVenueIsolationAndGateway(t *testing.T) {
 		t.Fatalf("venue without quotes: %v", err)
 	}
 }
+
+func TestSyntheticQuotesDeterministicAndFresh(t *testing.T) {
+	start := map[string]float64{"BTC/USDT": 65000, "ETH/USDT": 3000}
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mk := func() *SyntheticQuotes {
+		q, err := NewSyntheticQuotes(42, 5*time.Second, 2, 0.001, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.now = func() time.Time { return clock }
+		q.start = clock
+		return q
+	}
+	a, b := mk(), mk()
+	clock = clock.Add(5 * time.Minute)
+	pa, _ := a.GetPrice(context.Background(), "BTC/USDT")
+	pb, _ := b.GetPrice(context.Background(), "BTC/USDT")
+	if *pa != *pb {
+		t.Fatalf("same seed must give the same path: %+v vs %+v", pa, pb)
+	}
+	if pa.Bid >= pa.Ask || pa.Timestamp.After(clock) || clock.Sub(pa.Timestamp) >= 5*time.Second {
+		t.Fatalf("bad quote %+v at %v", pa, clock)
+	}
+	if pa.Last == 65000 {
+		t.Fatal("walk did not advance")
+	}
+	if _, err := a.GetPrice(context.Background(), "XRP/USDT"); err == nil {
+		t.Fatal("unknown symbol must error")
+	}
+	if _, err := NewSyntheticQuotes(1, 0, 1, 0.001, start); err == nil {
+		t.Fatal("zero interval must be rejected")
+	}
+}

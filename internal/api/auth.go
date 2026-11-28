@@ -16,8 +16,8 @@ var publicPaths = map[string]bool{
 	"/api/v1/system/version": true,
 }
 
-// requireToken enforces a bearer token on every request except publicPaths and
-// CORS preflights. It fails closed: an empty configured token rejects all
+// requireToken enforces a bearer token on the routes it wraps (the API group
+// and the WebSocket), except publicPaths and CORS preflights. It fails closed: an empty configured token rejects all
 // protected requests. Browsers cannot set headers on WebSocket handshakes, so
 // the token may also be sent as the access_token query parameter; the request
 // logger never records query strings.

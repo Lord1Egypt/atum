@@ -237,6 +237,36 @@ func (s *Store) scanAccount(row *sql.Row) (Account, error) {
 	return a, nil
 }
 
+// Accounts lists all accounts, oldest first.
+func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM virtual_accounts ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Account, 0, len(ids))
+	for _, id := range ids {
+		a, err := s.Account(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 // Balances returns every non-empty holding of the account, quote asset first.
 func (s *Store) Balances(ctx context.Context, accountID string) ([]Balance, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT b.asset, b.amount, b.cost FROM virtual_balances b

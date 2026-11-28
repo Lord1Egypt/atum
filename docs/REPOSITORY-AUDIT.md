@@ -78,4 +78,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 | G0-10, G0-11, G0-21 | Next-bar-open fills, intrabar stops, shared cost model | `claude/g1d-backtest-causality` (#5) | `internal/backtest/causality_test.go` |
 | G0-07, RD2-013 | Persistent fixed-point ledger (`internal/ledger`), versioned migrations, idempotent fills, reconciliation; `serve` registers the configured virtual account | `claude/g1e-persistent-ledger` (#6) | `internal/ledger/ledger_test.go`, real-binary restart smoke |
 
-Still open after G1-e: G0-12 to G0-18 and G0-20 belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.
+| G0-17 (RD2-014) | Dockerfile, compose.yaml, .env.example, .dockerignore, CI workflow, offline smoke script, verified backup command, Go serves the dashboard | `claude/g2-docker-offline` (#7) | `scripts/smoke-offline.sh` PASS, docs/TEST-EVIDENCE.md G2 table |
+
+Still open after G2: G0-12 to G0-16, G0-18 and G0-20 belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

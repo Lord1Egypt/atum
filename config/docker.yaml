@@ -1,0 +1,48 @@
+# ATUM container configuration: offline research appliance.
+# Environment variables listed in .env.example override these values.
+server:
+  host: 0.0.0.0          # inside the container; compose publishes on host loopback only
+  port: 9090
+  static_dir: /usr/share/atum/web
+database:
+  path: /var/lib/atum/atum.db
+vault:
+  path: /var/lib/atum/vault.enc
+risk:
+  max_risk_per_trade: 0.02
+  max_daily_loss: 0.05
+  max_positions: 5
+  max_leverage: 1
+  default_mode: paper
+exchanges: []            # no external exchanges: nothing to route to, no network needed
+agent:
+  enabled: true
+  auto_trade: false
+  confirmation: true
+  scan_interval: 30
+  watchlist: [BTC/USDT, ETH/USDT]
+  sub_agents: []         # sub-agents need a model provider; enable after configuring one
+  model:
+    primary: mock/fixture-agent   # scripted offline agent; no inference, no network
+    max_tokens: 4096
+    temperature: 0.7
+virtual:
+  enabled: true
+  account: paper
+  quote_asset: USDT
+  initial_balance: "10000"   # fictional capital, applied only when the account is first created
+  fee_rate: "0.001"
+  quote_source: synthetic    # deterministic synthetic quotes, NOT market data
+  synthetic:
+    seed: 1
+    interval_seconds: 5
+    spread_bps: 2
+    volatility: 0.0005
+    symbols:
+      BTC/USDT: 65000
+      ETH/USDT: 3200
+mcp:
+  servers: []
+notifications:
+  telegram:
+    enabled: false

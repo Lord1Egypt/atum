@@ -69,7 +69,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 		AllowedHeaders: []string{"Content-Type", "Authorization"},
 	}))
 	r.Use(rejectForeignOrigins(cfg.Server.AllowedOrigins))
-	r.Use(requireToken(cfg.Server.AuthToken))
+	auth := requireToken(cfg.Server.AuthToken)
 
 	ag := agent.New(cfg, adapters, riskEngine, mem, bus, db)
 
@@ -113,6 +113,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	s.hub = hub
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(auth)
 		r.Get("/system/health", s.handleHealth)
 		r.Get("/system/version", s.handleVersion)
 		r.Post("/chat", llm.HandleChat)
@@ -137,7 +138,17 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	})
 
 	// WebSocket endpoint
-	r.Get("/ws", hub.HandleWebSocket)
+	r.With(auth).Get("/ws", hub.HandleWebSocket)
+
+	// Built dashboard, when configured. Unknown /api paths stay 404 JSON.
+	r.With(auth).Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"error":"not found"}`))
+	}))
+	if cfg.Server.StaticDir != "" {
+		r.Handle("/*", staticHandler(cfg.Server.StaticDir))
+	}
 
 	s.router = r
 	return s

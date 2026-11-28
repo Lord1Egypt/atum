@@ -24,6 +24,19 @@ Most "AI trading" tools are a chat box pointed at a brokerage API. You get an op
 
 ## Quick Start
 
+### Docker (recommended, runs fully offline)
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose exec atum atum auth-token     # API token
+# Dashboard: http://127.0.0.1:9090/#token=<token>
+```
+
+The default container uses synthetic quotes and a scripted mock agent: no keys, no network, fictional orders only. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for configuration, backup and restore.
+
+### From source
+
 ```bash
 # Install
 npm install -g atum

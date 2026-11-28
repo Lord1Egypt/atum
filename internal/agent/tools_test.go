@@ -8,6 +8,7 @@ import (
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
 	"github.com/Lord1Egypt/atum/internal/adapter/simulation"
+	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
@@ -99,5 +100,30 @@ func TestRiskToolsUseActualBalance(t *testing.T) {
 	}})
 	if !unknown.IsError {
 		t.Fatalf("unknown venue must error, got %+v", unknown)
+	}
+}
+
+func TestMockProviderUsesGateway(t *testing.T) {
+	sim := simulation.New("paper", 10000)
+	sim.SetPrice("BTC/USDT", 50000)
+	cfg, _ := config.Load("")
+	cfg.Agent.Model.Primary = "mock/fixture-agent"
+	cfg.Agent.Watchlist = []string{"BTC/USDT"}
+	live := &liveExchange{}
+	a := New(cfg, map[string]adapter.TradingAdapter{"paper": sim, "binance": live}, risk.NewEngine(risk.DefaultLimits()), nil, nil, nil)
+
+	resp, err := a.Run(context.Background(), []Message{{Role: "user", Content: "go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.ToolsUsed) != 4 || resp.ToolsUsed[2].Name != "place_order" {
+		t.Fatalf("unexpected tool sequence %+v", resp.ToolsUsed)
+	}
+	pos, _ := sim.GetPositions(context.Background())
+	if len(pos) != 1 || pos[0].Size != 0.002 {
+		t.Fatalf("expected a 0.002 BTC fictional position, got %+v\n%s", pos, resp.Content)
+	}
+	if live.placed.Load() != 0 {
+		t.Fatal("mock run touched the external exchange")
 	}
 }

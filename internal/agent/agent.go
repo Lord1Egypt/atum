@@ -80,6 +80,9 @@ func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) 
 	if provider == "" || model == "" {
 		return nil, fmt.Errorf("no LLM model configured. Run: atum models setup")
 	}
+	if provider == "mock" {
+		return a.runMock(ctx, model, messages)
+	}
 	if apiKey == "" && provider != "ollama" {
 		return nil, fmt.Errorf("no API key found for %s", provider)
 	}

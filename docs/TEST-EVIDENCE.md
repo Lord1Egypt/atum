@@ -29,3 +29,18 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g1e-persistent-ledger | `go test -race -count=1 ./...` | 0 | all packages ok |
 | claude/g1e-persistent-ledger | real binary, restart with a changed `virtual.initial_balance` | — | account created with 2500 USDT; after restart with 999999 configured, still 2500 (no silent reset); `/exchanges` lists `paper` with `virtual: true` |
 | — | dashboard / TS CLI type-check and build | NOT RUN | Bun not installed |
+
+## G2 Docker and offline workflow: 2026-11-28, Docker 29.9.3, linux/amd64
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g2-docker-offline | `go test -race -count=1 ./...` | 0 | all packages ok, including the new static/path-variant, env, synthetic-quote and mock-provider tests |
+| claude/g2-docker-offline | `bun install --frozen-lockfile && bun run build` (web, oven/bun 1.3.14 container) | 1 → 0 | at baseline `web/bun.lock` lacked the declared `react-markdown`; the regenerated lockfile only adds entries (0 removed lines); `tsc -b` and the vite build pass, including the G1-c auth.ts changes |
+| claude/g2-docker-offline | `bun test` in `cli/` (frozen lockfile) | 0 | 47 pass, 0 fail |
+| claude/g2-docker-offline | `bun test` in `plugins/runtime/` (frozen lockfile) | 0 | 158 pass, 0 fail |
+| claude/g2-docker-offline | `docker compose config --quiet` | 0 | |
+| claude/g2-docker-offline | `docker compose build` | 0 | image about 25 MB, user 65532:65532 |
+| claude/g2-docker-offline | `scripts/smoke-offline.sh` | 0 | PASS: healthy; dashboard served; 401 without token; 403 foreign origin; mock agent placed a fictional order through the gateway; position identical after restart; verified backup; token absent from logs |
+| claude/g2-docker-offline | online `atum backup` in container, then restore into a fresh server | 0 | restored balance 9899.91122369 USDT and position 0.001539 BTC identical; account not re-created; second backup to the same path refused (exit 1) |
+| — | linux/arm64 image build | NOT RUN | not attempted on this host |
+| — | GitHub/Gitea CI execution of `.github/workflows/ci.yml` | NOT RUN | workflow added; no Gitea runner configured; not pushed to GitHub |
