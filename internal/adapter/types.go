@@ -66,6 +66,7 @@ type Order struct {
 	Status    OrderStatus `json:"status"`
 	Exchange  string      `json:"exchange"`
 	FilledAt  float64     `json:"filled_at,omitempty"`
+	Fee       float64     `json:"fee,omitempty"`
 	CreatedAt time.Time   `json:"created_at"`
 }
 
