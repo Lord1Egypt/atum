@@ -386,3 +386,44 @@ func TestSyntheticQuotesDeterministicAndFresh(t *testing.T) {
 		t.Fatal("zero interval must be rejected")
 	}
 }
+
+// Regression: a fill's read-then-write transaction must not fail with
+// SQLITE_BUSY when another connection commits concurrently (observed in the
+// container as "record order: database is locked").
+func TestFillsSurviveConcurrentWriters(t *testing.T) {
+	s, db := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "paper", "1000000", "0")
+	if _, err := db.Exec(`CREATE TABLE noise (id INTEGER PRIMARY KEY, v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					db.Exec(`INSERT INTO noise (v) VALUES ('x')`)
+				}
+			}
+		}()
+	}
+	var failures []error
+	for i := 0; i < 200; i++ {
+		if _, _, err := fill(s, a.ID, "", Buy, u(t, "0.001"), u(t, "100")); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if len(failures) > 0 {
+		t.Fatalf("%d of 200 fills failed under concurrent writes, first: %v", len(failures), failures[0])
+	}
+	if err := s.Reconcile(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+}

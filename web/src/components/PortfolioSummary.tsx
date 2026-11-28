@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useWS } from '../hooks/WebSocketProvider'
-import { fetchBalances, fetchPositions, type BalanceData, type PositionData } from '../api/client'
+import { fetchPortfolio, type BalanceData, type PositionData } from '../api/client'
 
 interface StatItem {
   label: string
@@ -10,11 +10,17 @@ interface StatItem {
   up: boolean
 }
 
-const FALLBACK: StatItem[] = [
-  { label: 'Portfolio Value', value: '$10,245.80', change: '+$245.80', pct: '+2.45%', up: true },
-  { label: 'Unrealized P&L', value: '+$747.00', change: '6 positions', pct: '+7.29%', up: true },
-  { label: "Today's P&L", value: '-$45.20', change: 'Since 00:00 UTC', pct: '-0.44%', up: false },
-  { label: 'Win Rate', value: '68.5%', change: '94W / 43L', pct: '1.85 R:R', up: true },
+// Shown until real account data arrives, and for metrics the server does not
+// compute yet. Never replace these with sample figures.
+const NOT_COMPUTED: StatItem[] = [
+  { label: "Today's P&L", value: '—', change: 'not computed yet', pct: '—', up: true },
+  { label: 'Win Rate', value: '—', change: 'not computed yet', pct: '—', up: true },
+]
+
+const EMPTY: StatItem[] = [
+  { label: 'Portfolio Value', value: '—', change: 'no account data', pct: '—', up: true },
+  { label: 'Unrealized P&L', value: '—', change: 'no account data', pct: '—', up: true },
+  ...NOT_COMPUTED,
 ]
 
 function fmtUsd(n: number): string {
@@ -24,8 +30,10 @@ function fmtUsd(n: number): string {
   return `${n >= 0 ? '' : '-'}$${abs.toFixed(2)}`
 }
 
+// Fictional account value: cash plus positions marked at their current price.
 function buildStats(balances: BalanceData[], positions: PositionData[], totalPnl?: number): StatItem[] {
-  const totalValue = balances.reduce((s, b) => s + b.total, 0)
+  const cash = balances.reduce((s, b) => s + b.total, 0)
+  const totalValue = cash + positions.reduce((s, p) => s + p.size * p.current_price, 0)
   const pnl = totalPnl ?? positions.reduce((s, p) => s + p.pnl, 0)
   const pnlPct = totalValue > 0 ? (pnl / totalValue * 100) : 0
 
@@ -33,8 +41,8 @@ function buildStats(balances: BalanceData[], positions: PositionData[], totalPnl
     {
       label: 'Portfolio Value',
       value: fmtUsd(totalValue),
-      change: `${balances.length} assets`,
-      pct: totalValue > 0 ? '+0.00%' : '0.00%',
+      change: `fictional · cash ${fmtUsd(cash)}`,
+      pct: '—',
       up: true,
     },
     {
@@ -44,26 +52,23 @@ function buildStats(balances: BalanceData[], positions: PositionData[], totalPnl
       pct: `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`,
       up: pnl >= 0,
     },
-    FALLBACK[2],
-    FALLBACK[3],
+    ...NOT_COMPUTED,
   ]
 }
 
 export default function PortfolioSummary() {
   const { subscribe } = useWS()
-  const [stats, setStats] = useState<StatItem[]>(FALLBACK)
+  const [stats, setStats] = useState<StatItem[]>(EMPTY)
   const [exchanges, setExchanges] = useState<Record<string, { total: number }>>({})
 
   useEffect(() => {
     let cancelled = false
-    Promise.allSettled([fetchBalances(), fetchPositions()])
-      .then(([balRes, posRes]) => {
-        if (cancelled) return
-        const balances: BalanceData[] = balRes.status === 'fulfilled' ? balRes.value : []
-        const positions: PositionData[] = posRes.status === 'fulfilled' ? posRes.value : []
-        if (!balances.length && !positions.length) return
-        setStats(buildStats(balances, positions))
+    fetchPortfolio()
+      .then((p) => {
+        if (cancelled || (!p.balances.length && !p.positions.length)) return
+        setStats(buildStats(p.balances, p.positions, p.total_pnl))
       })
+      .catch(() => { /* keep the empty state; no sample data */ })
     return () => { cancelled = true }
   }, [])
 

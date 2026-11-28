@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,5 +62,40 @@ func TestAPIPathVariantsStayProtected(t *testing.T) {
 	}
 	if w := do(srv, "GET", "/api/v1/nope", testToken, ""); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "not found") {
 		t.Fatalf("unknown API path: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// Regression: module scripts and stylesheets are fetched with an Origin
+// header. They must load on any port, and same-origin API calls must pass,
+// while foreign origins are still refused on the API.
+func TestDashboardAssetsAndSameOriginOnAnyPort(t *testing.T) {
+	srv := newStaticServer(t)
+	get := func(path, origin, host, token string) int {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = host
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w.Code
+	}
+	if c := get("/assets/app.js", "http://127.0.0.1:19195", "127.0.0.1:19195", ""); c != 200 {
+		t.Fatalf("asset with same-origin Origin: %d", c)
+	}
+	if c := get("/assets/app.js", "https://evil.example", "127.0.0.1:19195", ""); c != 200 {
+		t.Fatalf("static assets carry no data and are not origin-filtered: %d", c)
+	}
+	if c := get("/api/v1/exchanges", "http://127.0.0.1:19195", "127.0.0.1:19195", testToken); c != 200 {
+		t.Fatalf("same-origin API call on a non-default port: %d", c)
+	}
+	if c := get("/api/v1/exchanges", "https://evil.example", "127.0.0.1:19195", testToken); c != 403 {
+		t.Fatalf("foreign origin on API: %d", c)
+	}
+	if c := get("/api/v1/exchanges", "http://127.0.0.1:19195.evil.example", "127.0.0.1:19195", testToken); c != 403 {
+		t.Fatalf("lookalike origin on API: %d", c)
 	}
 }

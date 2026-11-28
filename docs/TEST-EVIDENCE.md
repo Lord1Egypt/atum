@@ -75,3 +75,14 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g5-experiment-runtime | `scripts/smoke-offline.sh` | 0 | PASS, now including an autonomous experiment in Docker |
 | claude/g4b-experiment-token-budget | `go test -race -count=3 ./internal/experiment/` | 0 | token budget stops new cycles (3 × 400 tokens against a 1000 budget means 3 cycles, then completed); no reported usage pauses the experiment; over-limit spec rejected; old-schema database upgraded in place |
 | claude/g4b-experiment-token-budget | `go test -race -count=1 ./...` | 0 | all packages ok |
+
+## Dashboard and concurrency (G5 part 2): 2026-11-28
+
+| Branch | Command | Exit | Result |
+|---|---|---|---|
+| claude/g5b-dashboard-experiments | `scripts/ui_check.py` in mcr.microsoft.com/playwright/python:v1.48.0-jammy (headless Chromium) against the Compose stack on port 19195 | 1 → 0 | first runs found G0-27 (403 on JS/CSS: blank dashboard), G0-28 (order rejected with SQLITE_BUSY) and G0-29 (P&L formatting); after the fixes: no page errors, token fragment removed, no fabricated figures, experiment created, started and stopped from the Runs tab, cycle shows `place_order (ok)`, Trades shows Long BTC/USDT with -$0.10 P&L (spread plus fee) |
+| claude/g5b-dashboard-experiments | `go test -count=1 -run TestFillsSurviveConcurrentWriters ./internal/ledger/` before the fix | 1 | 197 of 200 fills failed with SQLITE_BUSY |
+| claude/g5b-dashboard-experiments | same with `_txlock=immediate`, `-race -count=3` | 0 | all fills succeed; ledger reconciles |
+| claude/g5b-dashboard-experiments | `bun run build` (web, oven/bun 1.3.14) | 0 | `tsc -b` and vite build pass |
+| claude/g5b-dashboard-experiments | `go test -race -count=1 ./...` | 0 | all packages ok |
+| claude/g5b-dashboard-experiments | `scripts/smoke-offline.sh` | 0 | PASS |

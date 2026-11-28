@@ -73,8 +73,12 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE"},
 		AllowedHeaders: []string{"Content-Type", "Authorization"},
 	}))
-	r.Use(rejectForeignOrigins(cfg.Server.AllowedOrigins))
-	auth := requireToken(cfg.Server.AuthToken)
+	// Origin checks and auth apply to the API and WebSocket routes. Static
+	// dashboard assets carry no data and are requested with an Origin header
+	// (module scripts), so they must not be filtered.
+	originCheck := rejectForeignOrigins(cfg.Server.AllowedOrigins)
+	tokenCheck := requireToken(cfg.Server.AuthToken)
+	auth := func(next http.Handler) http.Handler { return originCheck(tokenCheck(next)) }
 
 	ag := agent.New(cfg, adapters, riskEngine, mem, bus, db)
 

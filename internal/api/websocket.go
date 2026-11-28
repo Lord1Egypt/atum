@@ -46,7 +46,7 @@ func NewHubWithOrigins(allowedOrigins []string) *Hub {
 	return &Hub{
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
-				return originAllowed(r.Header.Get("Origin"), allowedOrigins)
+				return originAllowedFor(r.Header.Get("Origin"), r.Host, allowedOrigins)
 			},
 		},
 		clients:    make(map[*Client]bool),

@@ -81,6 +81,7 @@ export async function fetchPositions(exchange = 'binance') {
 export interface ExchangeInfo {
   name: string
   connected: boolean
+  virtual: boolean
   caps: {
     name: string
     websocket: boolean
@@ -131,4 +132,70 @@ export function connectWebSocket(onMessage: (msg: WSMessage) => void) {
   }
 
   return ws
+}
+
+// ─── Experiments ───────────────────────────────────────────────────
+
+async function post<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || `HTTP ${res.status}`)
+  return data as T
+}
+
+export interface ExperimentSpec {
+  name: string
+  objective: string
+  venue: string
+  symbols: string[]
+  interval_seconds?: number
+  max_cycles?: number
+  max_minutes?: number
+  max_tokens?: number
+}
+
+export interface Experiment {
+  id: string
+  spec: ExperimentSpec
+  status: 'created' | 'running' | 'paused' | 'stopped' | 'completed' | 'failed'
+  reason?: string
+  cycles: number
+  consecutive_failures: number
+  tokens_used: number
+  created_at: string
+  started_at?: string
+  ended_at?: string
+}
+
+export interface ExperimentEvent {
+  seq: number
+  kind: 'lifecycle' | 'cycle' | 'cycle_error'
+  cycle?: number
+  trigger?: string
+  tools?: string[]
+  text?: string
+  model?: string
+  duration_ms?: number
+  tokens?: number
+  created_at: string
+}
+
+export async function fetchExperiments() {
+  return get<Experiment[]>('/experiments')
+}
+
+export async function createExperiment(spec: ExperimentSpec) {
+  return post<Experiment>('/experiments', spec)
+}
+
+export async function experimentAction(id: string, action: 'start' | 'pause' | 'resume' | 'stop') {
+  return post<Experiment>(`/experiments/${encodeURIComponent(id)}/${action}`)
+}
+
+export async function fetchExperimentEvents(id: string, after = 0) {
+  return get<ExperimentEvent[]>(`/experiments/${encodeURIComponent(id)}/events?after=${after}&limit=200`)
 }

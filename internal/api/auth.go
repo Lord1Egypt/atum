@@ -59,7 +59,16 @@ func writeAuthError(w http.ResponseWriter, status int, msg string) {
 // Requests without an Origin (non-browser clients) are allowed; they still
 // need a valid token.
 func originAllowed(origin string, allowed []string) bool {
+	return originAllowedFor(origin, "", allowed)
+}
+
+// originAllowedFor also accepts a same-origin request: an Origin whose host
+// equals the request's Host. A page on another site cannot send that Origin.
+func originAllowedFor(origin, host string, allowed []string) bool {
 	if origin == "" {
+		return true
+	}
+	if host != "" && (strings.EqualFold(origin, "http://"+host) || strings.EqualFold(origin, "https://"+host)) {
 		return true
 	}
 	for _, a := range allowed {
@@ -76,7 +85,7 @@ func originAllowed(origin string, allowed []string) bool {
 func rejectForeignOrigins(allowed []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !originAllowed(r.Header.Get("Origin"), allowed) {
+			if !originAllowedFor(r.Header.Get("Origin"), r.Host, allowed) {
 				writeAuthError(w, http.StatusForbidden, "origin not allowed")
 				return
 			}

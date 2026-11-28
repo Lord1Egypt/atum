@@ -29,21 +29,6 @@ const SYMBOLS: { sym: string; exchange: string; class: AC }[] = [
   { sym: 'VIX', exchange: 'CME', class: 'index' },
 ]
 
-const FALLBACK: MarketItem[] = [
-  { sym: 'BTC/USDT', price: 70245, change: 2.34, exchange: 'Binance', class: 'crypto', live: false },
-  { sym: 'ETH/USDT', price: 3382, change: -1.12, exchange: 'Binance', class: 'crypto', live: false },
-  { sym: 'SOL/USDT', price: 172.3, change: 5.67, exchange: 'Bybit', class: 'crypto', live: false },
-  { sym: 'BNB/USDT', price: 612.4, change: 0.89, exchange: 'Binance', class: 'crypto', live: false },
-  { sym: 'EUR/USD', price: 1.0847, change: -0.12, exchange: 'MT5', class: 'forex', live: false },
-  { sym: 'GBP/JPY', price: 196.42, change: 0.34, exchange: 'MT5', class: 'forex', live: false },
-  { sym: 'XAU/USD', price: 2345, change: 0.89, exchange: 'MT5', class: 'forex', live: false },
-  { sym: 'AAPL', price: 198.52, change: 1.05, exchange: 'IBKR', class: 'stocks', live: false },
-  { sym: 'NVDA', price: 875.3, change: 3.42, exchange: 'IBKR', class: 'stocks', live: false },
-  { sym: 'TSLA', price: 245.6, change: -2.15, exchange: 'IBKR', class: 'stocks', live: false },
-  { sym: 'NQ100', price: 18420, change: 0.67, exchange: 'CME', class: 'index', live: false },
-  { sym: 'SPX', price: 5234, change: 0.42, exchange: 'CME', class: 'index', live: false },
-  { sym: 'VIX', price: 14.8, change: -5.12, exchange: 'CME', class: 'index', live: false },
-]
 
 const tabs: { id: AC; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -63,7 +48,8 @@ function fmt(p: number, s: string) {
 export default function MarketOverview() {
   const { subscribe } = useWS()
   const [tab, setTab] = useState<AC>('all')
-  const [markets, setMarkets] = useState<MarketItem[]>(FALLBACK)
+  // Only quotes actually received are listed; nothing is pre-filled.
+  const [markets, setMarkets] = useState<MarketItem[]>([])
   const [hasLive, setHasLive] = useState(false)
 
   // Initial fetch for crypto prices
@@ -74,17 +60,13 @@ export default function MarketOverview() {
       cryptoSymbols.map(s => fetchPrice(s.sym, 'binance'))
     ).then(results => {
       if (cancelled) return
-      const updated = [...FALLBACK]
+      const updated: MarketItem[] = []
       results.forEach((r, i) => {
         if (r.status === 'fulfilled') {
           const p = r.value as PriceData
-          const idx = updated.findIndex(m => m.sym === cryptoSymbols[i].sym)
-          if (idx >= 0) {
-            const prevPrice = updated[idx].price
-            const change = prevPrice > 0 ? ((p.last - prevPrice) / prevPrice * 100) : 0
-            updated[idx] = { ...updated[idx], price: p.last, change: +change.toFixed(2), live: true }
-            setHasLive(true)
-          }
+          const s = cryptoSymbols[i]
+          updated.push({ sym: s.sym, exchange: s.exchange, class: s.class, price: p.last, change: NaN, live: true })
+          setHasLive(true)
         }
       })
       setMarkets(updated)
@@ -100,11 +82,14 @@ export default function MarketOverview() {
       const changePct = data.change_pct as number
       if (!symbol || !last) return
 
-      setMarkets(prev => prev.map(m =>
-        m.sym === symbol
-          ? { ...m, price: last, change: +changePct.toFixed(2), live: true }
-          : m
-      ))
+      const change = typeof changePct === 'number' ? +changePct.toFixed(2) : NaN
+      setMarkets(prev => {
+        if (prev.some(m => m.sym === symbol)) {
+          return prev.map(m => m.sym === symbol ? { ...m, price: last, change, live: true } : m)
+        }
+        const meta = SYMBOLS.find(s => s.sym === symbol)
+        return [...prev, { sym: symbol, exchange: (data.exchange as string) || meta?.exchange || '', class: meta?.class || 'crypto', price: last, change, live: true }]
+      })
       setHasLive(true)
     })
   }, [subscribe])
@@ -140,6 +125,11 @@ export default function MarketOverview() {
       </div>
 
       <div className="flex-1 overflow-auto">
+        {filtered.length === 0 && (
+          <div className="px-5 py-6 text-center text-[11px] text-[var(--text-3)]">
+            No live quotes received.
+          </div>
+        )}
         {filtered.map(m => {
           const up = m.change >= 0
           return (
@@ -154,8 +144,8 @@ export default function MarketOverview() {
               </div>
               <div className="flex items-center gap-4">
                 <span className="mono text-xs text-[var(--text-1)] font-medium">{fmt(m.price, m.sym)}</span>
-                <span className={`mono text-[11px] font-semibold min-w-[52px] text-right ${up ? 'text-[#10b981]' : 'text-[#ef4444]'}`}>
-                  {up ? '+' : ''}{m.change}%
+                <span className={`mono text-[11px] font-semibold min-w-[52px] text-right ${Number.isNaN(m.change) ? 'text-[var(--text-3)]' : up ? 'text-[#10b981]' : 'text-[#ef4444]'}`}>
+                  {Number.isNaN(m.change) ? '—' : `${up ? '+' : ''}${m.change}%`}
                 </span>
               </div>
             </div>

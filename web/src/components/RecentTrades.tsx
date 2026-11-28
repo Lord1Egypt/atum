@@ -12,14 +12,6 @@ interface Trade {
   live: boolean
 }
 
-const FALLBACK: Trade[] = [
-  { id: 0, sym: 'BTC/USDT', exchange: 'Binance', side: 'Buy', size: 0.05, price: 68500, time: '14:32', live: false },
-  { id: 1, sym: 'EUR/USD', exchange: 'MT5', side: 'Sell', size: 0.5, price: 1.0892, time: '14:15', live: false },
-  { id: 2, sym: 'SOL/USDT', exchange: 'Hyperliquid', side: 'Sell', size: 15, price: 178.5, time: '13:15', live: false },
-  { id: 3, sym: 'AAPL', exchange: 'IBKR', side: 'Buy', size: 25, price: 195.40, time: '12:30', live: false },
-  { id: 4, sym: 'BNB/USDT', exchange: 'Binance', side: 'Sell', size: 2, price: 625.4, time: '10:22', live: false },
-]
-
 let tradeId = 100
 
 function fmtTime(d: Date): string {
@@ -28,7 +20,7 @@ function fmtTime(d: Date): string {
 
 export default function RecentTrades() {
   const { subscribe } = useWS()
-  const [trades, setTrades] = useState<Trade[]>(FALLBACK)
+  const [trades, setTrades] = useState<Trade[]>([])
 
   useEffect(() => {
     return subscribe('trade.executed', (data) => {
@@ -50,9 +42,14 @@ export default function RecentTrades() {
     <div className="card fade-in flex flex-col" style={{ animationDelay: '300ms' }}>
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.06]">
         <span className="text-xs font-bold text-[var(--text-1)]">Recent Trades</span>
-        <span className="text-[10px] text-[var(--text-3)]">Today</span>
+        <span className="text-[10px] text-[var(--text-3)]">Fictional · live feed</span>
       </div>
       <div className="flex-1 overflow-auto">
+        {trades.length === 0 && (
+          <div className="px-4 py-6 text-center text-[11px] text-[var(--text-3)]">
+            No fictional fills since this page opened.
+          </div>
+        )}
         {trades.map(t => {
           const isBuy = t.side.toLowerCase() === 'buy'
           return (
