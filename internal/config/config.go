@@ -30,6 +30,9 @@ type Config struct {
 type ExperimentsConfig struct {
 	// MaxRunning caps concurrently running experiments (default 2).
 	MaxRunning int `yaml:"max_running"`
+	// AllowedExternalTools lists exact external MCP tool names (as exposed,
+	// "server__tool") that experiment runs may call. Empty: none.
+	AllowedExternalTools []string `yaml:"allowed_external_tools"`
 }
 
 // VirtualConfig describes the persistent ATUM-owned fictional account that

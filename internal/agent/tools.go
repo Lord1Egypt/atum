@@ -301,17 +301,53 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 	return defs
 }
 
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// DefinitionsFor returns the tools a caller may use: scoped experiment runs
+// are not offered global mutations or unapproved external tools.
+func (tr *ToolRegistry) DefinitionsFor(ctx context.Context) []ToolDef {
+	s, scoped := ScopeFrom(ctx)
+	var out []ToolDef
+	for _, d := range tr.Definitions() {
+		switch tr.capability(d.Name) {
+		case CapUnknown:
+			continue
+		case CapGlobalMutation:
+			if scoped {
+				continue
+			}
+		case CapExternal:
+			if scoped && !contains(s.ExternalTools, d.Name) {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // Execute runs a tool and returns the result.
 func (tr *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolResult {
 	if call.ArgsError != "" {
 		return ToolResult{ID: call.ID, Content: call.ArgsError, IsError: true}
 	}
-	if s, ok := ScopeFrom(ctx); ok {
-		scoped, err := tr.applyScope(s, call)
+	call, capability, err := tr.authorize(ctx, call)
+	if err != nil {
+		return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+	}
+	if capability == CapExternal {
+		result, err := tr.mcpBridge.CallTool(ctx, call.Name, call.Input)
 		if err != nil {
-			return ToolResult{ID: call.ID, Content: err.Error(), IsError: true}
+			return ToolResult{ID: call.ID, Content: fmt.Sprintf("MCP tool error: %v", err), IsError: true}
 		}
-		call = scoped
+		return ToolResult{ID: call.ID, Content: result}
 	}
 	switch call.Name {
 	case "get_price":
@@ -343,14 +379,7 @@ func (tr *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolResult {
 	case "delete_alert":
 		return tr.execDeleteAlert(ctx, call)
 	default:
-		// Try MCP bridge for external tools
-		if tr.mcpBridge != nil {
-			result, err := tr.mcpBridge.CallTool(ctx, call.Name, call.Input)
-			if err != nil {
-				return ToolResult{ID: call.ID, Content: fmt.Sprintf("MCP tool error: %v", err), IsError: true}
-			}
-			return ToolResult{ID: call.ID, Content: result}
-		}
+		// Unreachable: authorize denies unclassified names.
 		return ToolResult{ID: call.ID, Content: fmt.Sprintf("unknown tool: %s", call.Name), IsError: true}
 	}
 }

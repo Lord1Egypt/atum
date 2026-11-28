@@ -107,7 +107,7 @@ func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) 
 
 	// Build rich system prompt with real-time data
 	systemPrompt := a.context.BuildSystemPrompt(ctx)
-	toolDefs := a.tools.Definitions()
+	toolDefs := a.tools.DefinitionsFor(ctx)
 
 	var allToolsUsed []ToolCall
 	var totalUsage Usage

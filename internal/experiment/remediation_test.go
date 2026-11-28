@@ -301,3 +301,51 @@ func TestRapidLifecycleTransitions(t *testing.T) {
 		t.Fatalf("maxActive %d reserved %d status %s generation %d", r.maxActive.Load(), got.TokensReserved, got.Status, final.Generation)
 	}
 }
+
+// After a pause the old run's authorizer refuses orders, and the new run's
+// accepts them (R04).
+func TestAuthorizeRunFencesOrders(t *testing.T) {
+	m := newManager(t, &fakeRunner{block: make(chan struct{})}, "")
+	e, _ := m.Create(spec(100))
+	started, _ := m.Start(e.ID)
+	old := m.authorizeRun(e.ID, started.Generation)
+	if err := old(context.Background()); err != nil {
+		t.Fatalf("current run refused: %v", err)
+	}
+	m.Pause(e.ID)
+	if err := old(context.Background()); !errors.Is(err, errStale) {
+		t.Fatalf("paused run may still trade: %v", err)
+	}
+	m.Stop(e.ID)
+}
+
+// A settled reservation is not charged again at restart, and a release that
+// would make the reservation negative fails instead (R04).
+func TestNoDoubleChargeOrNegativeReservation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	m := newManager(t, &fakeRunner{}, path)
+	e, _ := m.Create(spec(10))
+	m.db.Exec(`UPDATE experiments SET status = 'running', generation = 1 WHERE id = ?`, e.ID)
+	mt := &meter{m: m, id: e.ID, gen: 1, spec: e.Spec}
+	tk, err := mt.Reserve(context.Background(), budget.Bound{InputTokens: 100, OutputTokens: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tk.Settle(budget.Completed, budget.Usage{Known: true, InputTokens: 30, OutputTokens: 20}); err != nil {
+		t.Fatal(err)
+	}
+	m2 := newManager(t, &fakeRunner{}, path)
+	got, _ := m2.Get(e.ID)
+	if got.TokensUsed != 50 || got.TokensReserved != 0 {
+		t.Fatalf("restart double-charged: used %d reserved %d", got.TokensUsed, got.TokensReserved)
+	}
+	// A forged second settlement of an already-released reservation.
+	forged := &ticket{mt: &meter{m: m2, id: e.ID, gen: 1, spec: e.Spec}, tokens: 200, bound: budget.Bound{InputTokens: 100, OutputTokens: 100}}
+	if err := forged.Settle(budget.Completed, budget.Usage{Known: true}); err == nil {
+		t.Fatal("negative reservation accepted")
+	}
+	got, _ = m2.Get(e.ID)
+	if got.TokensReserved != 0 || got.TokensUsed != 50 {
+		t.Fatalf("state changed: %+v", got)
+	}
+}

@@ -151,10 +151,17 @@ func (t *ticket) settle(o budget.Outcome, u budget.Usage) error {
 	}
 	ts := mt.m.now().Format(time.RFC3339Nano)
 	err := mt.m.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE experiments SET tokens_reserved = tokens_reserved - ?, cost_reserved = cost_reserved - ?,
-			tokens_used = tokens_used + ?, cost_usd = cost_usd + ?, usage_unknown = MAX(usage_unknown, ?) WHERE id = ?`,
-			t.tokens, t.cost, chargeTokens, chargeCost, unknown, mt.id); err != nil {
+		// The reservation must still be held: a release that would make it
+		// negative means double settlement or a recovery race, and fails.
+		res, err := tx.Exec(`UPDATE experiments SET tokens_reserved = tokens_reserved - ?, cost_reserved = MAX(0, cost_reserved - ?),
+			tokens_used = tokens_used + ?, cost_usd = cost_usd + ?, usage_unknown = MAX(usage_unknown, ?)
+			WHERE id = ? AND tokens_reserved >= ?`,
+			t.tokens, t.cost, chargeTokens, chargeCost, unknown, mt.id, t.tokens)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("reservation of %d tokens is no longer held; refusing a negative balance", t.tokens)
 		}
 		return insertEvent(tx, mt.id, Event{Kind: "usage", Tokens: chargeTokens, Text: fmt.Sprintf("%s; cost $%.6f", text, chargeCost)}, ts)
 	})

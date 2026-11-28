@@ -436,6 +436,7 @@ func serve() error {
 		}
 		return p.Last, nil
 	})
+	expMgr.SetExternalTools(cfg.Experiments.AllowedExternalTools)
 	expMgr.SetPricing(func() (float64, float64, bool) {
 		id, _, _ := strings.Cut(cfg.Agent.Model.Primary, "/")
 		if id == "mock" {

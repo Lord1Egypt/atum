@@ -172,6 +172,28 @@ type Manager struct {
 	prices     PriceFunc
 	checkEvery time.Duration
 	pricing    PricingFunc
+	// externalTools are exact MCP tool names the operator approved for runs.
+	externalTools []string
+}
+
+// SetExternalTools approves exact external MCP tool names for experiment
+// runs; others are denied by the tool layer.
+func (m *Manager) SetExternalTools(names []string) { m.externalTools = append([]string(nil), names...) }
+
+// authorizeRun refuses fictional execution unless this run's generation is
+// still the current, running one. It is checked before every order.
+func (m *Manager) authorizeRun(id string, gen int64) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var cur int64
+		var status Status
+		if err := m.db.QueryRowContext(ctx, `SELECT generation, status FROM experiments WHERE id = ?`, id).Scan(&cur, &status); err != nil {
+			return fmt.Errorf("%w: %v", ErrPersistence, err)
+		}
+		if cur != gen || status != Running {
+			return errStale
+		}
+		return nil
+	}
 }
 
 // SetPricing enables cost accounting and max_cost_usd enforcement.
@@ -836,7 +858,8 @@ Use tools to observe current data for these symbols on venue %q. Decide one of: 
 
 	cctx, cancel := context.WithTimeout(ctx, CycleTimeout)
 	defer cancel()
-	cctx = agent.WithScope(cctx, agent.Scope{ExperimentID: e.ID, Venue: e.Spec.Venue, Symbols: e.Spec.Symbols})
+	cctx = agent.WithScope(cctx, agent.Scope{ExperimentID: e.ID, Venue: e.Spec.Venue, Symbols: e.Spec.Symbols,
+		ExternalTools: m.externalTools, Authorize: m.authorizeRun(e.ID, gen)})
 	cctx = budget.WithMeter(cctx, mt)
 	start := m.now()
 	resp, err := m.runner.Run(cctx, []agent.Message{{Role: "user", Content: prompt}})
