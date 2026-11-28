@@ -427,3 +427,70 @@ func TestFillsSurviveConcurrentWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Reusing a client order ID for a different order is a conflict, not a
+// silent replay of the first fill (A10).
+func TestIdempotencyConflictRejected(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	a := newAccount(t, s, "alpha", "10000", "0")
+	if _, _, err := fill(s, a.ID, "k1", Buy, u(t, "1"), u(t, "100")); err != nil {
+		t.Fatal(err)
+	}
+	if _, dup, err := fill(s, a.ID, "k1", Buy, u(t, "1"), u(t, "100")); err != nil || !dup {
+		t.Fatalf("identical retry must replay: dup=%v err=%v", dup, err)
+	}
+	if _, _, err := fill(s, a.ID, "k1", Buy, u(t, "2"), u(t, "100")); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("different quantity under the same key: %v", err)
+	}
+	if got := cash(t, s, a.ID); got != u(t, "9900") {
+		t.Fatalf("cash %s", got)
+	}
+}
+
+// Realized PnL net of fees is attributed to the UTC day of the fill and
+// survives a restart (A06).
+func TestRealizedOnDayBoundaryAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	s, db := openStore(t, path)
+	a := newAccount(t, s, "alpha", "10000", "0.001")
+	day1 := time.Date(2026, 11, 27, 23, 59, 59, 0, time.UTC)
+	s.now = func() time.Time { return day1 }
+	fill(s, a.ID, "", Buy, u(t, "1"), u(t, "100")) // fee 0.1
+	fill(s, a.ID, "", Sell, u(t, "1"), u(t, "90")) // -10 - 0.09
+	s.now = func() time.Time { return day1.Add(2 * time.Second) }
+	fill(s, a.ID, "", Buy, u(t, "1"), u(t, "100")) // fee 0.1 on day 2
+	db.Close()
+
+	s2, _ := openStore(t, path)
+	r1, err := s2.RealizedOnDay(context.Background(), a.ID, day1)
+	if err != nil || r1 != u(t, "-10.19") {
+		t.Fatalf("day 1 realized %s (%v)", r1, err)
+	}
+	r2, _ := s2.RealizedOnDay(context.Background(), a.ID, day1.Add(time.Hour))
+	if r2 != u(t, "-0.1") {
+		t.Fatalf("day 2 realized %s", r2)
+	}
+}
+
+// risingQuotes returns a higher ask on every call: a venue that re-quotes at
+// fill time would fill at a price the gateway never risk-checked.
+type risingQuotes struct{ n atomic.Int32 }
+
+func (q *risingQuotes) GetPrice(_ context.Context, symbol string) (*adapter.Price, error) {
+	p := 100 * float64(q.n.Add(1))
+	return &adapter.Price{Symbol: symbol, Bid: p, Ask: p, Last: p, Timestamp: time.Now()}, nil
+}
+
+// The ledger venue fills at the quote snapshot the gateway authorized (A08).
+func TestGatewayFillUsesAuthorizedQuote(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	v := NewVenue(s, newAccount(t, s, "alpha", "10000", "0"), &risingQuotes{})
+	g := execution.NewGateway(risk.NewEngine(risk.DefaultLimits()))
+	d, err := g.Place(context.Background(), v, adapter.Order{Symbol: "BTC/USDT", Side: adapter.SideBuy, Type: adapter.OrderTypeMarket, Size: 1}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Order.FilledAt != 100 {
+		t.Fatalf("authorized at 100, filled at %v", d.Order.FilledAt)
+	}
+}

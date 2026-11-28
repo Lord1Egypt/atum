@@ -46,6 +46,14 @@ type SimAdapter struct {
 	quotes         map[string]quote
 	nextOrderID    int
 	now            func() time.Time
+	// realized records each fill's realized PnL net of fees, for the
+	// daily-loss limit.
+	realized []realizedPnL
+}
+
+type realizedPnL struct {
+	at  time.Time
+	pnl float64
 }
 
 func New(name string, initialUSDT float64) *SimAdapter {
@@ -143,8 +151,41 @@ func (s *SimAdapter) PlaceOrder(ctx context.Context, order adapter.Order) (*adap
 	if !ok {
 		return nil, fmt.Errorf("%w for %s", ErrNoQuote, order.Symbol)
 	}
+	return s.fillLocked(order, q)
+}
 
-	var price, fee float64
+// FillAtQuote fills a MARKET order at the given quote snapshot (buys at its
+// ask, sells at its bid): the quote the execution gateway authorized.
+func (s *SimAdapter) FillAtQuote(ctx context.Context, order adapter.Order, p adapter.Price) (*adapter.Order, error) {
+	if order.Type != adapter.OrderTypeMarket || (order.Side != adapter.SideBuy && order.Side != adapter.SideSell) || !positive(order.Size) {
+		return nil, fmt.Errorf("%w: MARKET BUY/SELL with a positive size is required", ErrUnsupportedOrder)
+	}
+	if p.Symbol != order.Symbol || !positive(p.Bid) || !positive(p.Ask) || p.Ask < p.Bid {
+		return nil, fmt.Errorf("%w: unusable quote snapshot for %s", ErrNoQuote, order.Symbol)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fillLocked(order, quote{bid: p.Bid, ask: p.Ask, at: p.Timestamp})
+}
+
+// RealizedPnLOnDay returns realized PnL net of fees for fills on the UTC
+// calendar day containing day.
+func (s *SimAdapter) RealizedPnLOnDay(ctx context.Context, day time.Time) (float64, error) {
+	start := day.UTC().Truncate(24 * time.Hour)
+	end := start.Add(24 * time.Hour)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var sum float64
+	for _, r := range s.realized {
+		if t := r.at.UTC(); !t.Before(start) && t.Before(end) {
+			sum += r.pnl
+		}
+	}
+	return sum, nil
+}
+
+func (s *SimAdapter) fillLocked(order adapter.Order, q quote) (*adapter.Order, error) {
+	var price, fee, pnl float64
 	if order.Side == adapter.SideBuy {
 		price = q.ask
 		notional := price * order.Size
@@ -154,6 +195,7 @@ func (s *SimAdapter) PlaceOrder(ctx context.Context, order adapter.Order) (*adap
 		}
 		s.balances[QuoteAsset] -= notional + fee
 		s.addPosition(order.Symbol, order.Size, price)
+		pnl = -fee
 	} else {
 		price = q.bid
 		if held := s.heldLocked(order.Symbol); held+sizeEpsilon < order.Size {
@@ -161,6 +203,7 @@ func (s *SimAdapter) PlaceOrder(ctx context.Context, order adapter.Order) (*adap
 		}
 		notional := price * order.Size
 		fee = notional * s.feeRate
+		pnl = (price-s.entryLocked(order.Symbol))*order.Size - fee
 		s.reducePosition(order.Symbol, order.Size)
 		s.balances[QuoteAsset] += notional - fee
 	}
@@ -174,8 +217,18 @@ func (s *SimAdapter) PlaceOrder(ctx context.Context, order adapter.Order) (*adap
 	filled.Exchange = s.name
 	filled.CreatedAt = s.now()
 	s.orders = append(s.orders, filled)
+	s.realized = append(s.realized, realizedPnL{at: filled.CreatedAt, pnl: pnl})
 
 	return &filled, nil
+}
+
+func (s *SimAdapter) entryLocked(symbol string) float64 {
+	for _, p := range s.positions {
+		if p.Symbol == symbol && p.Side == adapter.SideBuy {
+			return p.EntryPrice
+		}
+	}
+	return 0
 }
 
 func (s *SimAdapter) heldLocked(symbol string) float64 {

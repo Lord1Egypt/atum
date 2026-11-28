@@ -160,7 +160,7 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 					"side":      map[string]any{"type": "string", "enum": []string{"buy", "sell"}, "description": "Trade direction"},
 					"size":      map[string]any{"type": "number", "description": "Order quantity"},
 					"price":     map[string]any{"type": "number", "description": "Entry price"},
-					"stop_loss": map[string]any{"type": "number", "description": "Stop loss price (optional, for risk calculation)"},
+					"stop_loss": map[string]any{"type": "number", "description": "Hypothetical stop loss price (optional; advisory, not enforced by virtual venues)"},
 					"exchange":  map[string]any{"type": "string", "default": "binance"},
 				},
 				"required": []string{"symbol", "side", "size", "price"},
@@ -168,7 +168,7 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 		},
 		{
 			Name:        "calculate_position_size",
-			Description: "Calculate the optimal position size based on risk management rules, given entry price and stop loss.",
+			Description: "Calculate a hypothetical position size from risk rules, given an entry price and a planned stop loss. Advisory only: ATUM virtual venues do not hold resting stop orders, so a stop is never active protection.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -181,7 +181,7 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 		},
 		{
 			Name:        "place_order",
-			Description: "Place a fictional MARKET order on an ATUM virtual venue. Orders are risk-checked and authorized by the execution gateway; external exchanges never receive orders. SELL only reduces an existing long position.",
+			Description: "Place a fictional MARKET order on an ATUM virtual venue. Orders are risk-checked and authorized by the execution gateway; external exchanges never receive orders. SELL only reduces an existing long position. Stop losses are not supported: venues hold no resting protective orders.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -189,7 +189,6 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 					"side":      map[string]any{"type": "string", "enum": []string{"BUY", "SELL"}, "description": "Order side"},
 					"type":      map[string]any{"type": "string", "enum": []string{"MARKET"}, "description": "Order type (only MARKET is supported)"},
 					"size":      map[string]any{"type": "number", "description": "Order quantity"},
-					"stop_loss": map[string]any{"type": "number", "description": "Optional stop-loss price used for per-trade risk"},
 					"exchange":  map[string]any{"type": "string", "description": "Virtual venue name"},
 				},
 				"required": []string{"symbol", "side", "size", "exchange"},

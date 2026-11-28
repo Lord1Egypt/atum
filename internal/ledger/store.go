@@ -20,6 +20,9 @@ var (
 	ErrAccountArchived   = errors.New("ledger: account archived")
 	ErrInvalid           = errors.New("ledger: invalid request")
 	ErrReconcile         = errors.New("ledger: reconciliation mismatch")
+	// ErrIdempotencyConflict means a client order ID was reused for a
+	// different order.
+	ErrIdempotencyConflict = errors.New("ledger: client order id reused for a different order")
 )
 
 // migrations are applied in order and recorded in schema_migrations. Never
@@ -70,6 +73,12 @@ var migrations = []struct {
 			created_at TEXT NOT NULL,
 			UNIQUE (account_id, client_order_id)
 		)`,
+	}},
+	// realized is the fill's realized PnL in the quote asset, net of its fee
+	// (a buy realizes -fee). Fills recorded before v2 read as 0.
+	{2, "realized pnl per fill", []string{
+		`ALTER TABLE virtual_orders ADD COLUMN realized INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX idx_virtual_orders_day ON virtual_orders(account_id, created_at)`,
 	}},
 }
 
@@ -327,6 +336,10 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 		existing, err := scanOrder(tx.QueryRowContext(ctx, orderSelect+` WHERE account_id = ? AND client_order_id = ?`,
 			acct.ID, req.ClientOrderID))
 		if err == nil {
+			if existing.Symbol != req.Symbol || existing.Side != req.Side || existing.Quantity != req.Quantity {
+				return Order{}, false, fmt.Errorf("%w: %q was %s %s %s", ErrIdempotencyConflict, req.ClientOrderID,
+					existing.Side, existing.Quantity, existing.Symbol)
+			}
 			return existing, true, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -343,7 +356,7 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 		return Order{}, false, err
 	}
 
-	var cashDelta, feeDelta, holdDelta, costDelta Units
+	var cashDelta, feeDelta, holdDelta, costDelta, realized Units
 	var fee Units
 	if req.Side == Buy {
 		notional, err := Mul(req.Quantity, req.Price, RoundUp)
@@ -361,6 +374,7 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 			return Order{}, false, fmt.Errorf("%w: need %s %s, have %s", ErrInsufficientFunds, total, acct.QuoteAsset, cash)
 		}
 		cashDelta, feeDelta, holdDelta, costDelta = -notional, -fee, req.Quantity, notional
+		realized = -fee
 	} else {
 		if held < req.Quantity {
 			return Order{}, false, fmt.Errorf("%w: hold %s %s, sell %s", ErrInsufficientHold, held, req.Symbol, req.Quantity)
@@ -379,6 +393,7 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 			released = Units(r.Quo(r, big.NewInt(int64(held))).Int64())
 		}
 		cashDelta, feeDelta, holdDelta, costDelta = notional, -fee, -req.Quantity, -released
+		realized = notional - released - fee
 	}
 
 	order = Order{
@@ -392,10 +407,10 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 		clientID = order.ClientOrderID
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO virtual_orders
-		(id, account_id, client_order_id, symbol, side, type, quantity, price, fee, status, quote_time, created_at)
-		VALUES (?, ?, ?, ?, ?, 'MARKET', ?, ?, ?, 'FILLED', ?, ?)`,
+		(id, account_id, client_order_id, symbol, side, type, quantity, price, fee, status, quote_time, created_at, realized)
+		VALUES (?, ?, ?, ?, ?, 'MARKET', ?, ?, ?, 'FILLED', ?, ?, ?)`,
 		order.ID, acct.ID, clientID, order.Symbol, string(order.Side), int64(order.Quantity), int64(order.Price),
-		int64(order.Fee), order.QuoteTime.Format(time.RFC3339Nano), ts); err != nil {
+		int64(order.Fee), order.QuoteTime.Format(time.RFC3339Nano), ts, int64(realized)); err != nil {
 		return Order{}, false, fmt.Errorf("record order: %w", err)
 	}
 
@@ -430,6 +445,20 @@ func (s *Store) Fill(ctx context.Context, req FillRequest) (order Order, duplica
 		return Order{}, false, err
 	}
 	return order, false, nil
+}
+
+// RealizedOnDay returns the account's realized PnL net of fees for fills on
+// the UTC calendar day containing day.
+func (s *Store) RealizedOnDay(ctx context.Context, accountID string, day time.Time) (Units, error) {
+	start := day.UTC().Format("2006-01-02")
+	end := day.UTC().AddDate(0, 0, 1).Format("2006-01-02")
+	var sum sql.NullInt64
+	// created_at is RFC 3339 UTC, so a date prefix compares correctly.
+	if err := s.db.QueryRowContext(ctx, `SELECT SUM(realized) FROM virtual_orders WHERE account_id = ? AND created_at >= ? AND created_at < ?`,
+		accountID, start, end).Scan(&sum); err != nil {
+		return 0, err
+	}
+	return Units(sum.Int64), nil
 }
 
 func balanceTx(ctx context.Context, tx *sql.Tx, accountID, asset string) (amount, cost Units, err error) {

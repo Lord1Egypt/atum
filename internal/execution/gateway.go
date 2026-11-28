@@ -33,7 +33,30 @@ var (
 	ErrStaleQuote        = errors.New("execution denied: stale or missing quote")
 	ErrRiskRejected      = errors.New("execution denied: risk limits")
 	ErrInsufficientHold  = errors.New("execution denied: insufficient holdings to sell")
+	// ErrUnenforcedStop means a stop-loss was supplied but the venue has no
+	// resting protective orders, so it would not protect the position.
+	ErrUnenforcedStop = errors.New("execution denied: stop_loss is not enforced by ATUM virtual venues (no resting protective orders); omit it, position and exposure limits apply")
+	// ErrAccounting means the venue cannot report the inputs of the
+	// daily-loss limit, so new exposure is refused.
+	ErrAccounting = errors.New("execution denied: daily PnL unavailable")
 )
+
+// QuoteFiller is a virtual venue that fills at the quote snapshot the gateway
+// authorized, so risk checks and fills use the same price.
+type QuoteFiller interface {
+	FillAtQuote(ctx context.Context, order adapter.Order, q adapter.Price) (*adapter.Order, error)
+}
+
+// PnLReporter reports realized PnL net of fees for one UTC trading day.
+type PnLReporter interface {
+	RealizedPnLOnDay(ctx context.Context, day time.Time) (float64, error)
+}
+
+// MaxSpreadPct bounds (ask-bid)/bid for an accepted quote.
+const MaxSpreadPct = 0.05
+
+// maxClockSkew bounds how far in the future a quote timestamp may be.
+const maxClockSkew = 2 * time.Second
 
 // QuoteAssets are the balances counted as account cash for risk purposes.
 var QuoteAssets = map[string]bool{"USDT": true, "USDC": true, "BUSD": true, "USD": true}
@@ -86,16 +109,20 @@ func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	filler, ok := venue.(QuoteFiller)
+	if !ok {
+		return Decision{}, fmt.Errorf("%w: venue cannot fill at an authorized quote", ErrExternalExecution)
+	}
 	quote, err := venue.GetPrice(ctx, order.Symbol)
 	if err != nil || quote == nil {
 		return Decision{}, fmt.Errorf("%w: %v", ErrStaleQuote, err)
 	}
+	if err := g.validQuote(*quote, order.Symbol); err != nil {
+		return Decision{}, err
+	}
 	ref := quote.Ask
 	if order.Side == adapter.SideSell {
 		ref = quote.Bid
-	}
-	if !positive(ref) || quote.Timestamp.IsZero() || g.now().Sub(quote.Timestamp) > g.maxQuoteAge {
-		return Decision{}, ErrStaleQuote
 	}
 
 	positions, err := venue.GetPositions(ctx)
@@ -107,6 +134,9 @@ func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order
 	if order.Side == adapter.SideBuy {
 		state, err := PortfolioState(ctx, venue)
 		if err != nil {
+			return Decision{}, err
+		}
+		if state.DailyPnL, err = g.dailyPnL(ctx, venue, positions); err != nil {
 			return Decision{}, err
 		}
 		check = g.risk.Check(risk.TradeProposal{
@@ -129,7 +159,7 @@ func (g *Gateway) Place(ctx context.Context, venue adapter.TradingAdapter, order
 		check = risk.CheckResult{Allowed: true, Reasons: []string{"reduces existing position"}}
 	}
 
-	filled, err := venue.PlaceOrder(ctx, order)
+	filled, err := filler.FillAtQuote(ctx, order, *quote)
 	if err != nil {
 		return Decision{Risk: &check}, err
 	}
@@ -189,8 +219,62 @@ func validate(o adapter.Order, stopLoss float64) error {
 	if math.IsNaN(stopLoss) || math.IsInf(stopLoss, 0) || stopLoss < 0 {
 		return fmt.Errorf("%w: stop_loss must be a non-negative finite number", ErrInvalidOrder)
 	}
+	if stopLoss > 0 {
+		return ErrUnenforcedStop
+	}
 	return nil
 }
+
+// validQuote rejects quotes for another symbol, non-positive or crossed
+// prices, an excessive spread, and stale or future timestamps.
+func (g *Gateway) validQuote(q adapter.Price, symbol string) error {
+	switch age := g.now().Sub(q.Timestamp); {
+	case q.Symbol != "" && q.Symbol != symbol:
+		return fmt.Errorf("%w: quote is for %s, not %s", ErrStaleQuote, q.Symbol, symbol)
+	case !positive(q.Bid) || !positive(q.Ask) || q.Ask < q.Bid:
+		return fmt.Errorf("%w: invalid bid/ask %v/%v", ErrStaleQuote, q.Bid, q.Ask)
+	case (q.Ask-q.Bid)/q.Bid > MaxSpreadPct:
+		return fmt.Errorf("%w: spread %.2f%% exceeds %.0f%%", ErrStaleQuote, (q.Ask-q.Bid)/q.Bid*100, MaxSpreadPct*100)
+	case q.Timestamp.IsZero() || age > g.maxQuoteAge:
+		return ErrStaleQuote
+	case age < -maxClockSkew:
+		return fmt.Errorf("%w: quote timestamp is in the future", ErrStaleQuote)
+	}
+	return nil
+}
+
+// dailyPnL is the UTC-day loss measure for the daily-loss limit: realized
+// PnL net of fees for today's fills, plus the unrealized PnL of open
+// positions when it is negative (gains are not counted, so earlier paper
+// gains cannot offset today's losses). Every position is marked at a fresh,
+// valid bid; a missing price refuses new exposure.
+func (g *Gateway) dailyPnL(ctx context.Context, venue adapter.TradingAdapter, positions []adapter.Position) (float64, error) {
+	rep, ok := venue.(PnLReporter)
+	if !ok {
+		return 0, fmt.Errorf("%w: venue does not report realized PnL", ErrAccounting)
+	}
+	realized, err := rep.RealizedPnLOnDay(ctx, g.now())
+	if err != nil || !finite(realized) {
+		return 0, fmt.Errorf("%w: %v", ErrAccounting, err)
+	}
+	var unrealized float64
+	for _, p := range positions {
+		q, err := venue.GetPrice(ctx, p.Symbol)
+		if err != nil || q == nil {
+			return 0, fmt.Errorf("%w: no price for open position %s", ErrAccounting, p.Symbol)
+		}
+		if err := g.validQuote(*q, p.Symbol); err != nil {
+			return 0, fmt.Errorf("%w: open position %s: %v", ErrAccounting, p.Symbol, err)
+		}
+		unrealized += (q.Bid - p.EntryPrice) * p.Size
+	}
+	if unrealized > 0 {
+		unrealized = 0
+	}
+	return realized + unrealized, nil
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func positive(v float64) bool {
 	return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v)

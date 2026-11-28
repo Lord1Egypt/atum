@@ -93,6 +93,16 @@ func (v *Venue) GetOrderBook(context.Context, string, int) (*adapter.OrderBook, 
 }
 
 func (v *Venue) PlaceOrder(ctx context.Context, order adapter.Order) (*adapter.Order, error) {
+	q, err := v.GetPrice(ctx, order.Symbol)
+	if err != nil {
+		return nil, err
+	}
+	return v.FillAtQuote(ctx, order, *q)
+}
+
+// FillAtQuote fills a MARKET order at the given quote snapshot (buys at its
+// ask, sells at its bid): the quote the execution gateway authorized.
+func (v *Venue) FillAtQuote(ctx context.Context, order adapter.Order, q adapter.Price) (*adapter.Order, error) {
 	if order.Type != adapter.OrderTypeMarket {
 		return nil, fmt.Errorf("%w: only MARKET orders are supported", ErrInvalid)
 	}
@@ -109,9 +119,8 @@ func (v *Venue) PlaceOrder(ctx context.Context, order adapter.Order) (*adapter.O
 	if err != nil || qty <= 0 {
 		return nil, fmt.Errorf("%w: size must be a positive finite number", ErrInvalid)
 	}
-	q, err := v.GetPrice(ctx, order.Symbol)
-	if err != nil {
-		return nil, err
+	if q.Symbol != order.Symbol || q.Ask < q.Bid {
+		return nil, fmt.Errorf("%w: quote snapshot does not match %s", ErrInvalid, order.Symbol)
 	}
 	ref := q.Ask
 	if side == Sell {
@@ -142,6 +151,16 @@ func toAdapterOrder(o Order, venue string) *adapter.Order {
 		Size: o.Quantity.Float(), Status: adapter.OrderStatusFilled, Exchange: venue,
 		FilledAt: o.Price.Float(), Fee: o.Fee.Float(), CreatedAt: o.CreatedAt,
 	}
+}
+
+// RealizedPnLOnDay returns realized PnL net of fees for fills on the UTC day
+// containing day.
+func (v *Venue) RealizedPnLOnDay(ctx context.Context, day time.Time) (float64, error) {
+	u, err := v.store.RealizedOnDay(ctx, v.accountID, day)
+	if err != nil {
+		return 0, err
+	}
+	return u.Float(), nil
 }
 
 func (v *Venue) CancelOrder(context.Context, string) error {
