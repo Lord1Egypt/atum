@@ -1,5 +1,8 @@
 # Atum Strategy Library
 
+> **Integrity status (2026-11-28).** See [INTEGRITY.json](INTEGRITY.json). 4,403 of 4,405 files are byte-identical to upstream at their recorded commits; of the 244 `_manifest.json` hash mismatches, 235 come from the importer hashing line-ending-normalized content and 9 from an unidentified normalization; all 244 files are byte-identical to upstream (the manifest is kept unchanged as the original import record). Quarantined (do not use or redistribute): the 2 files redacted for third-party credentials and the 2 helper scripts outside the manifest. **0 files are compatible with, executable by or validated in ATUM**: there is no Pine Script, MQL or Python runtime. Collected is not supported.
+
+
 Open-source trading strategies, expert advisors, and technical indicators gathered from
 public GitHub repositories — normalized, deduplicated, and organized by runtime so Atum
 agents can draw on real, battle-tested logic.
