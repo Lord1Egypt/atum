@@ -1,32 +1,11 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from 'react'
-import { fetchCandles, type CandleData } from '../api/client'
+import { fetchCandlesLabeled, type CandleData } from '../api/client'
 
 const TF = ['1H', '4H', '1D', '1W'] as const
 const TF_MAP: Record<string, string> = { '1H': '1h', '4H': '4h', '1D': '1d', '1W': '1w' }
 const TF_LIMITS: Record<string, number> = { '1H': 60, '4H': 48, '1D': 45, '1W': 32 }
 
 interface Candle { o: number; h: number; l: number; c: number; v: number; t: number }
-
-function genCandles(count: number, base: number, vol: number, ms: number): Candle[] {
-  const arr: Candle[] = []
-  let p = base
-  const now = Date.now()
-  for (let i = 0; i < count; i++) {
-    const d = (Math.random() - 0.46) * vol + Math.sin(i / 8) * vol * 0.08
-    const o = p, c = o + d
-    const w = Math.abs(d) * (0.3 + Math.random() * 0.7)
-    arr.push({ o, h: Math.max(o, c) + w * Math.random(), l: Math.min(o, c) - w * Math.random(), c, v: 30 + Math.random() * 120, t: now - (count - i) * ms })
-    p = c
-  }
-  return arr
-}
-
-const FALLBACK: Record<string, Candle[]> = {
-  '1H': genCandles(60, 69800, 150, 3600000),
-  '4H': genCandles(48, 68500, 450, 14400000),
-  '1D': genCandles(45, 65000, 1200, 86400000),
-  '1W': genCandles(32, 55000, 3500, 604800000),
-}
 
 function apiToCandle(c: CandleData): Candle {
   return { o: c.open, h: c.high, l: c.low, c: c.close, v: c.volume, t: new Date(c.timestamp).getTime() }
@@ -41,24 +20,50 @@ function fmtTime(ts: number, tf: string) {
 export default function PriceChart() {
   const [tf, setTf] = useState<typeof TF[number]>('1D')
   const [hov, setHov] = useState<{ idx: number; x: number; y: number } | null>(null)
-  const [liveData, setLiveData] = useState<Record<string, Candle[]>>({})
-  const [isLive, setIsLive] = useState(false)
+  const [data, setData] = useState<Record<string, { candles: Candle[]; provenance: string; source: string }>>({})
+  const [error, setError] = useState<string | null>(null)
   const ref = useRef<SVGSVGElement>(null)
 
   useEffect(() => {
     let cancelled = false
-    fetchCandles('BTC/USDT', TF_MAP[tf], TF_LIMITS[tf])
-      .then(data => {
-        if (cancelled || !data.length) return
-        setLiveData(prev => ({ ...prev, [tf]: data.map(apiToCandle) }))
-        setIsLive(true)
+    setError(null)
+    fetchCandlesLabeled('BTC/USDT', TF_MAP[tf], TF_LIMITS[tf])
+      .then(r => {
+        if (cancelled) return
+        if (!r.candles.length) { setError('no candles returned'); return }
+        setData(prev => ({ ...prev, [tf]: { candles: r.candles.map(apiToCandle), provenance: r.provenance, source: r.source } }))
       })
-      .catch(() => setIsLive(false))
+      .catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)) })
     return () => { cancelled = true }
   }, [tf])
 
-  const candles = liveData[tf] || FALLBACK[tf]
+  const current = data[tf]
+  if (!current) {
+    return (
+      <div className="card fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-1)' }}>BTC/USDT</span>
+        <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
+          {error ? `Market data unavailable: ${error}` : 'Loading market data…'}
+        </span>
+        <span style={{ fontSize: 10, color: 'var(--text-3)' }}>No placeholder data is shown.</span>
+      </div>
+    )
+  }
+  return <Chart candles={current.candles} provenance={current.provenance} source={current.source} tf={tf} setTf={setTf} hov={hov} setHov={setHov} svgRef={ref} />
+}
 
+interface ChartProps {
+  candles: Candle[]
+  provenance: string
+  source: string
+  tf: typeof TF[number]
+  setTf: (t: typeof TF[number]) => void
+  hov: { idx: number; x: number; y: number } | null
+  setHov: (h: { idx: number; x: number; y: number } | null) => void
+  svgRef: React.RefObject<SVGSVGElement>
+}
+
+function Chart({ candles, provenance, source, tf, setTf, hov, setHov, svgRef: ref }: ChartProps) {
   const last = candles[candles.length - 1]
   const first = candles[0]
   const up = last.c >= first.o
@@ -118,12 +123,11 @@ export default function PriceChart() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-1)' }}>BTC/USDT</span>
-            <span style={{ fontSize: 9, fontWeight: 600, padding: '2px 5px', borderRadius: 4, color: 'var(--text-3)', background: 'var(--bg-2)' }}>PERP</span>
-            <span style={{
+            <span title="Data provenance reported by the server; the newest bar may still be open" style={{
               fontSize: 8, fontWeight: 700, padding: '2px 5px', borderRadius: 3,
-              color: isLive ? '#10b981' : '#f59e0b',
-              background: isLive ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
-            }}>{isLive ? 'LIVE' : 'DEMO'}</span>
+              color: provenance === 'OBSERVED' ? '#10b981' : '#f59e0b',
+              background: provenance === 'OBSERVED' ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
+            }}>{provenance} · {source}</span>
           </div>
           <span className="mono" style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-1)' }}>${price.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
           <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: up ? '#10b981' : '#ef4444' }}>{up ? '+' : ''}{pct}%</span>

@@ -4,7 +4,7 @@ import Sidebar from './components/Sidebar'
 import ChatPanel from './components/ChatPanel'
 import PositionsTable from './components/PositionsTable'
 import PortfolioSummary from './components/PortfolioSummary'
-import TradingViewChart from './components/TradingViewChart'
+import PriceChart from './components/PriceChart'
 import MarketOverview from './components/MarketOverview'
 import AgentInsights from './components/AgentInsights'
 import RecentTrades from './components/RecentTrades'
@@ -54,9 +54,9 @@ function DashboardView() {
         {/* Portfolio stats */}
         <PortfolioSummary />
 
-        {/* TradingView chart */}
+        {/* Local chart: real candles only, labeled with provenance */}
         <div className="flex-1 min-h-0">
-          <TradingViewChart />
+          <PriceChart />
         </div>
 
         {/* Bottom row: Market + Trades */}

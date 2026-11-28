@@ -1,4 +1,4 @@
-import { authHeaders, withWsToken } from './auth'
+import { authHeaders } from './auth'
 
 const DEV_BASE = window.location.port === '5173' ? 'http://127.0.0.1:9090' : ''
 const API_BASE = `${DEV_BASE}/api/v1`
@@ -48,6 +48,20 @@ export interface CandleData {
 
 export async function fetchCandles(symbol: string, timeframe = '1h', limit = 100, exchange = 'binance') {
   return get<CandleData[]>(`/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}&exchange=${exchange}`)
+}
+
+// Candles plus the server's provenance labels (X-Atum-Provenance/-Source).
+export async function fetchCandlesLabeled(symbol: string, timeframe: string, limit: number, exchange = 'binance') {
+  const res = await fetch(`${API_BASE}/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}&exchange=${encodeURIComponent(exchange)}`, { headers: authHeaders() })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.error || `HTTP ${res.status}`)
+  }
+  return {
+    candles: (await res.json()) as CandleData[],
+    provenance: res.headers.get('X-Atum-Provenance') ?? 'UNKNOWN',
+    source: res.headers.get('X-Atum-Source') ?? exchange,
+  }
 }
 
 // ─── Account ───────────────────────────────────────────────────────
@@ -108,30 +122,6 @@ export interface PortfolioData {
 
 export async function fetchPortfolio() {
   return get<PortfolioData>('/portfolio')
-}
-
-// ─── WebSocket ─────────────────────────────────────────────────────
-
-export interface WSMessage {
-  type: string
-  data: Record<string, unknown>
-}
-
-export function connectWebSocket(onMessage: (msg: WSMessage) => void) {
-  const wsBase = DEV_BASE || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
-  const wsUrl = withWsToken(`${wsBase.replace(/^http/, 'ws')}/ws`)
-  const ws = new WebSocket(wsUrl)
-
-  ws.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data)
-      onMessage(data)
-    } catch {
-      // ignore non-JSON
-    }
-  }
-
-  return ws
 }
 
 // ─── Experiments ───────────────────────────────────────────────────

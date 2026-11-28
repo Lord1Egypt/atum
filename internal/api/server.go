@@ -81,7 +81,8 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	// dashboard assets carry no data and are requested with an Origin header
 	// (module scripts), so they must not be filtered.
 	originCheck := rejectForeignOrigins(cfg.Server.AllowedOrigins)
-	tokenCheck := requireToken(cfg.Server.AuthToken)
+	tickets := newTicketStore()
+	tokenCheck := requireToken(cfg.Server.AuthToken, tickets)
 	auth := func(next http.Handler) http.Handler { return originCheck(tokenCheck(next)) }
 
 	ag := agent.New(cfg, adapters, riskEngine, mem, bus, db)
@@ -168,6 +169,9 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 
 		// Autonomous experiments
 		s.routeExperiments(r)
+
+		// Single-use WebSocket tickets (the token never goes in a URL)
+		r.Post("/auth/ws-ticket", tickets.handleIssue)
 
 		// Fictional accounts (read-only)
 		s.routeAccounts(r)

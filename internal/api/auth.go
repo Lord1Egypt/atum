@@ -17,11 +17,12 @@ var publicPaths = map[string]bool{
 }
 
 // requireToken enforces a bearer token on the routes it wraps (the API group
-// and the WebSocket), except publicPaths and CORS preflights. It fails closed: an empty configured token rejects all
-// protected requests. Browsers cannot set headers on WebSocket handshakes, so
-// the token may also be sent as the access_token query parameter; the request
-// logger never records query strings.
-func requireToken(token string) func(http.Handler) http.Handler {
+// and the WebSocket), except publicPaths and CORS preflights. It fails closed:
+// an empty configured token rejects all protected requests. Browsers cannot
+// set headers on WebSocket handshakes, so /ws also accepts a single-use
+// ticket (see wsticket.go) in the query string; the long-lived token is never
+// accepted in a URL.
+func requireToken(token string, tickets *ticketStore) func(http.Handler) http.Handler {
 	expected := []byte(token)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,8 +37,9 @@ func requireToken(token string) func(http.Handler) http.Handler {
 			got := ""
 			if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 				got = strings.TrimPrefix(h, "Bearer ")
-			} else if r.URL.Path == "/ws" {
-				got = r.URL.Query().Get("access_token")
+			} else if r.URL.Path == "/ws" && tickets != nil && tickets.redeem(r.URL.Query().Get("ticket")) {
+				next.ServeHTTP(w, r)
+				return
 			}
 			if got == "" || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
 				writeAuthError(w, http.StatusUnauthorized, "missing or invalid bearer token")
@@ -94,13 +96,20 @@ func rejectForeignOrigins(allowed []string) func(http.Handler) http.Handler {
 	}
 }
 
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+	"form-action 'self'; frame-src 'none'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'"
+
 // securityHeaders forbids framing (clickjacking) and MIME sniffing on every
 // response.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		// Same-origin only: no third-party scripts, styles, fonts or frames
+		// can run next to the operator's credentials. Inline style
+		// attributes are allowed (React style props); inline scripts are not.
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)

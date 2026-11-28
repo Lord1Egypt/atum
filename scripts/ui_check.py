@@ -21,12 +21,20 @@ with sync_playwright() as p:
     b = p.chromium.launch()
     pg = b.new_page(viewport={'width': 1440, 'height': 900})
     pg.on('pageerror', lambda e: errors.append(str(e)))
-    pg.goto(f'{base}/#token={token}')
+    foreign = []
+    pg.on('request', lambda r: foreign.append(r.url) if not r.url.startswith((base, 'data:', 'ws://127.0.0.1', 'ws://localhost')) else None)
+    resp = pg.goto(f'{base}/#token={token}')
     pg.wait_for_timeout(2500)
     assert '#token' not in pg.url, 'token fragment not removed: ' + pg.url
+    csp = resp.headers.get('content-security-policy', '')
+    assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp, 'weak CSP: ' + csp
+    assert pg.evaluate("localStorage.getItem('atum_token')") is None, 'token persisted in localStorage'
+    assert pg.evaluate("sessionStorage.getItem('atum_token')"), 'token not kept for the session'
+    assert not pg.query_selector('script[src*="tradingview"], iframe'), 'third-party widget present'
+    assert not foreign, 'requests to third-party hosts: ' + ', '.join(foreign[:5])
     pg.screenshot(path=os.environ.get('ATUM_SHOTS', '/work/out') + '/overview.png')
     body = pg.inner_text('body')
-    for fake in ['10,245.80', '68.5%', '$70.2k', '94W', '+$747.00', '0.05 @', 'Hyperliquid']:
+    for fake in ['10,245.80', '68.5%', '$70.2k', '94W', '+$747.00', '0.05 @', 'Hyperliquid', 'DEMO']:
         assert fake not in body, 'fabricated value visible: ' + fake
     pg.get_by_title('Runs').click()
     pg.wait_for_timeout(800)

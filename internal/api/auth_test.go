@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -99,19 +101,58 @@ func TestWebSocketAuthAndOrigin(t *testing.T) {
 		t.Fatalf("ws without token should get 401, err=%v resp=%v", err, resp)
 	}
 	evil := http.Header{"Origin": {"https://evil.example"}}
-	if _, resp, err := websocket.DefaultDialer.Dial(base+"?access_token="+testToken, evil); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+	if _, resp, err := websocket.DefaultDialer.Dial(base+"?ticket="+issueTicket(t, ts.URL), evil); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("ws from foreign origin should get 403, err=%v resp=%v", err, resp)
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(base+"?access_token="+testToken, http.Header{"Origin": {"http://127.0.0.1:5173"}})
+	// The long-lived token is no longer accepted in the URL.
+	if _, resp, err := websocket.DefaultDialer.Dial(base+"?access_token="+testToken, nil); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("token in query must be refused, err=%v resp=%v", err, resp)
+	}
+	ticket := issueTicket(t, ts.URL)
+	conn, _, err := websocket.DefaultDialer.Dial(base+"?ticket="+ticket, http.Header{"Origin": {"http://127.0.0.1:5173"}})
 	if err != nil {
-		t.Fatalf("ws with token: %v", err)
+		t.Fatalf("ws with ticket: %v", err)
 	}
 	conn.Close()
+	if _, resp, err := websocket.DefaultDialer.Dial(base+"?ticket="+ticket, nil); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a ticket must be single-use, err=%v resp=%v", err, resp)
+	}
 	conn, _, err = websocket.DefaultDialer.Dial(base, http.Header{"Authorization": {"Bearer " + testToken}})
 	if err != nil {
 		t.Fatalf("ws with header token: %v", err)
 	}
 	conn.Close()
+}
+
+func issueTicket(t *testing.T, base string) string {
+	t.Helper()
+	req, _ := http.NewRequest("POST", base+"/api/v1/auth/ws-ticket", nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("issue ticket: %v %v", err, resp)
+	}
+	defer resp.Body.Close()
+	var out struct{ Ticket string }
+	json.NewDecoder(resp.Body).Decode(&out)
+	if len(out.Ticket) != 64 {
+		t.Fatalf("ticket %q", out.Ticket)
+	}
+	return out.Ticket
+}
+
+func TestTicketExpires(t *testing.T) {
+	s := newTicketStore()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	tk, _ := s.issue()
+	now = now.Add(wsTicketTTL + time.Second)
+	if s.redeem(tk) {
+		t.Fatal("expired ticket accepted")
+	}
+	if s.redeem("") || s.redeem("guess") {
+		t.Fatal("unknown ticket accepted")
+	}
 }
 
 // lockedBuffer is safe for concurrent log writes from lingering handlers.
@@ -138,8 +179,8 @@ func TestRequestLoggerOmitsQuery(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	srv := newAuthServer(t, testToken)
-	do(srv, "GET", "/ws?access_token="+testToken, "", "")
-	if strings.Contains(buf.String(), testToken) || strings.Contains(buf.String(), "access_token") {
+	do(srv, "GET", "/ws?ticket=secret-ticket-value", "", "")
+	if strings.Contains(buf.String(), "secret-ticket-value") || strings.Contains(buf.String(), "ticket=") {
 		t.Fatalf("token leaked into log: %q", buf.String())
 	}
 	if !strings.Contains(buf.String(), "/ws") {
