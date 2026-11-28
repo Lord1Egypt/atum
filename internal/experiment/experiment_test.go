@@ -19,6 +19,8 @@ import (
 )
 
 type fakeRunner struct {
+	tokens  int  // tokens reported per call
+	noUsage bool // report no usage at all
 	calls   atomic.Int32
 	block   chan struct{} // when set, Run blocks until ctx is done or this closes
 	fail    bool
@@ -41,7 +43,11 @@ func (f *fakeRunner) Run(ctx context.Context, msgs []agent.Message) (*agent.Resp
 	if f.fail {
 		return nil, errors.New("provider unavailable")
 	}
-	return &agent.Response{Content: "abstain: no edge", Model: "fake", ToolsUsed: []agent.ToolCall{{Name: "get_price"}}}, nil
+	var usage *agent.Usage
+	if !f.noUsage {
+		usage = &agent.Usage{InputTokens: f.tokens, OutputTokens: 0}
+	}
+	return &agent.Response{Content: "abstain: no edge", Model: "fake", ToolsUsed: []agent.ToolCall{{Name: "get_price"}}, Usage: usage}, nil
 }
 
 func newManager(t *testing.T, r Runner, path string) *Manager {
@@ -248,5 +254,72 @@ func TestExperimentWithMockAgentAndGateway(t *testing.T) {
 	pos, _ := sim.GetPositions(context.Background())
 	if len(pos) != 1 || pos[0].Size < 0.0059 || pos[0].Size > 0.0061 {
 		t.Fatalf("three scripted cycles should hold about 0.006 BTC, got %+v", pos)
+	}
+}
+
+func TestTokenBudgetStopsNewCycles(t *testing.T) {
+	r := &fakeRunner{tokens: 400}
+	m := newManager(t, r, "")
+	sp := spec(100)
+	sp.MaxTokens = 1000
+	e, err := m.Create(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Start(e.ID)
+	done := waitStatus(t, m, e.ID, Completed)
+	// 400 + 400 + 400 = 1200 >= 1000 after the third cycle; no fourth starts.
+	if r.calls.Load() != 3 || done.TokensUsed != 1200 || !strings.Contains(done.Reason, "token budget exhausted") {
+		t.Fatalf("calls %d tokens %d reason %q", r.calls.Load(), done.TokensUsed, done.Reason)
+	}
+	events, _ := m.Events(e.ID, 0, 100)
+	for _, ev := range events {
+		if ev.Kind == "cycle" && ev.Tokens != 400 {
+			t.Fatalf("event tokens %d", ev.Tokens)
+		}
+	}
+	bad := spec(1)
+	bad.MaxTokens = HardMaxTokens + 1
+	if _, err := m.Create(bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("over hard max: %v", err)
+	}
+}
+
+func TestUnknownUsagePausesExperiment(t *testing.T) {
+	r := &fakeRunner{noUsage: true}
+	m := newManager(t, r, "")
+	e, _ := m.Create(spec(100))
+	m.Start(e.ID)
+	p := waitStatus(t, m, e.ID, Paused)
+	if r.calls.Load() != 1 || !strings.Contains(p.Reason, "no token usage") {
+		t.Fatalf("calls %d reason %q", r.calls.Load(), p.Reason)
+	}
+}
+
+// A database created by the first experiment schema gains the new columns
+// without losing rows.
+func TestSchemaUpgradeAddsColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := database.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{
+		`CREATE TABLE experiments (id TEXT PRIMARY KEY, spec TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+			cycles INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT)`,
+		`CREATE TABLE experiment_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, experiment_id TEXT NOT NULL, kind TEXT NOT NULL,
+			cycle INTEGER NOT NULL DEFAULT 0, trigger TEXT NOT NULL DEFAULT '', tools TEXT NOT NULL DEFAULT '[]', text TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+		`INSERT INTO experiments (id, spec, status, created_at) VALUES ('old', '{"name":"o"}', 'stopped', '2026-01-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	m := newManager(t, &fakeRunner{}, path)
+	e, err := m.Get("old")
+	if err != nil || e.Spec.Name != "o" || e.TokensUsed != 0 {
+		t.Fatalf("old row after upgrade: %+v %v", e, err)
 	}
 }

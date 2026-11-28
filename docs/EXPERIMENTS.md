@@ -26,7 +26,8 @@ Spec:
   "symbols": ["BTC/USDT"],
   "interval_seconds": 60,
   "max_cycles": 60,
-  "max_minutes": 60
+  "max_minutes": 60,
+  "max_tokens": 200000
 }
 ```
 
@@ -35,6 +36,7 @@ Spec:
 ## Behavior
 
 - **Cycle contract.** Each cycle gives the agent a compact task: the objective, the fictional account, the authorized symbols, the cycle number and its limit, the allowed decisions (observe, investigate, maintain, reduce or close, propose an order, abstain), and an explicit statement that abstaining is correct when there is no evidence. History is not replayed, which keeps token use bounded.
+- **Token budget.** `max_tokens` (default 200,000, maximum 50,000,000) is a hard cap on the model input and output tokens the provider reports. Usage is added after every cycle, and once the cap is reached no new cycle starts; the status becomes `completed`, with "token budget exhausted" as the reason. If a provider reports **no usage**, the experiment is paused, because unknown usage is never treated as free. A cycle that fails partway may have used tokens that were not reported; those are not counted, and 3 failures end the run. The cap is enforced between cycles, so the cycle that crosses it is the last one; there is no reservation before dispatch yet.
 - **Bounds.** Each cycle times out after 5 minutes. The experiment completes at `max_cycles` or `max_minutes`. After 3 consecutive cycle failures it moves to `failed` instead of retrying forever.
 - **Cancellation.** Pause and stop cancel the in-flight cycle. The execution gateway rejects orders from a cancelled context, so a stopped experiment cannot place a late order. A cancelled cycle is not counted.
 - **Restart safety.** At startup, any experiment still marked `running` (after a crash) becomes `paused` with the reason "server restarted; resume explicitly". On a clean shutdown, running experiments are also paused. Nothing resumes on its own.
@@ -43,5 +45,5 @@ Spec:
 ## Current limitations (G5 part 1)
 
 - Cycles are scheduled at a fixed interval. Event-driven triggers (closed candles, price moves, position changes) are not implemented yet.
-- One experiment uses the server's single configured model. Per-experiment model and provider selection, token and cost budgets, and per-experiment accounts are later gates (G4, G5-D).
+- One experiment uses the server's single configured model. Per-experiment model and provider selection, monetary budgets with prices, reservations before dispatch, and per-experiment accounts are later gates (G4, G5-D).
 - The dashboard does not yet show experiments; use the API.

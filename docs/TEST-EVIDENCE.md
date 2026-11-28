@@ -73,3 +73,5 @@ Every entry records the exact revision, command and exit code. "Static" means a 
 | claude/g5-experiment-runtime | `go test -race -count=2 -run Experiment ./internal/api/` | 0 | REST create (rejects non-virtual venue and unknown fields), start, autonomous cycle event, stop, 409 on restart, 404, 401 without token |
 | claude/g5-experiment-runtime | `go test -race -count=1 ./...` | 0 | all packages ok |
 | claude/g5-experiment-runtime | `scripts/smoke-offline.sh` | 0 | PASS, now including an autonomous experiment in Docker |
+| claude/g4b-experiment-token-budget | `go test -race -count=3 ./internal/experiment/` | 0 | token budget stops new cycles (3 × 400 tokens against a 1000 budget means 3 cycles, then completed); no reported usage pauses the experiment; over-limit spec rejected; old-schema database upgraded in place |
+| claude/g4b-experiment-token-budget | `go test -race -count=1 ./...` | 0 | all packages ok |

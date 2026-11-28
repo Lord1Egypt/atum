@@ -41,6 +41,10 @@ const (
 	HardMaxCycles   = 10_000
 	DefaultMaxRun   = time.Hour
 	HardMaxRun      = 7 * 24 * time.Hour
+	// DefaultMaxTokens and HardMaxTokens bound model tokens (input+output)
+	// per experiment.
+	DefaultMaxTokens = 200_000
+	HardMaxTokens    = 50_000_000
 	CycleTimeout    = 5 * time.Minute
 	// MaxConsecutiveFailures fails the experiment instead of retrying forever.
 	MaxConsecutiveFailures = 3
@@ -63,6 +67,8 @@ type Spec struct {
 	IntervalS  int      `json:"interval_seconds"`
 	MaxCycles  int      `json:"max_cycles"`
 	MaxMinutes int      `json:"max_minutes"`
+	// MaxTokens is a hard budget of model input+output tokens.
+	MaxTokens int `json:"max_tokens"`
 }
 
 // Experiment is the persisted state.
@@ -71,8 +77,9 @@ type Experiment struct {
 	Spec      Spec       `json:"spec"`
 	Status    Status     `json:"status"`
 	Reason    string     `json:"reason,omitempty"`
-	Cycles    int        `json:"cycles"`
-	Failures  int        `json:"consecutive_failures"`
+	Cycles     int        `json:"cycles"`
+	Failures   int        `json:"consecutive_failures"`
+	TokensUsed int        `json:"tokens_used"`
 	CreatedAt time.Time  `json:"created_at"`
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
@@ -88,6 +95,7 @@ type Event struct {
 	Text      string    `json:"text,omitempty"`
 	Model     string    `json:"model,omitempty"`
 	Duration  int64     `json:"duration_ms,omitempty"`
+	Tokens    int       `json:"tokens,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -140,6 +148,27 @@ var schema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_experiment_events ON experiment_events(experiment_id, seq)`,
 }
 
+// columns added after the first schema; applied when missing.
+var addedColumns = []struct{ table, column, ddl string }{
+	{"experiments", "tokens_used", `ALTER TABLE experiments ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`},
+	{"experiment_events", "tokens", `ALTER TABLE experiment_events ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`},
+}
+
+func ensureColumns(db *sql.DB) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.Exec(c.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // NewManager creates the tables and recovers state after a restart: any
 // experiment left running is marked paused and is never resumed
 // automatically. venueOK reports whether a venue name is a virtual venue.
@@ -148,6 +177,9 @@ func NewManager(db *sql.DB, runner Runner, venueOK func(string) bool, maxRunning
 		if _, err := db.Exec(s); err != nil {
 			return nil, fmt.Errorf("experiment schema: %w", err)
 		}
+	}
+	if err := ensureColumns(db); err != nil {
+		return nil, fmt.Errorf("experiment schema: %w", err)
 	}
 	if maxRunning <= 0 {
 		maxRunning = 2
@@ -196,6 +228,12 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 	if spec.MaxMinutes == 0 {
 		spec.MaxMinutes = int(DefaultMaxRun / time.Minute)
 	}
+	if spec.MaxTokens == 0 {
+		spec.MaxTokens = DefaultMaxTokens
+	}
+	if spec.MaxTokens < 0 || spec.MaxTokens > HardMaxTokens {
+		return Experiment{}, fmt.Errorf("%w: max_tokens must be between 1 and %d", ErrInvalid, HardMaxTokens)
+	}
 	if time.Duration(spec.IntervalS)*m.unit < m.minInterval || spec.MaxCycles < 0 || spec.MaxCycles > HardMaxCycles ||
 		spec.MaxMinutes < 0 || time.Duration(spec.MaxMinutes)*time.Minute > HardMaxRun {
 		return Experiment{}, fmt.Errorf("%w: interval >= %s, max_cycles <= %d, max_minutes <= %d", ErrInvalid,
@@ -213,12 +251,12 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 
 // Get returns one experiment.
 func (m *Manager) Get(id string) (Experiment, error) {
-	return m.scan(m.db.QueryRow(`SELECT id, spec, status, reason, cycles, failures, created_at, started_at, ended_at FROM experiments WHERE id = ?`, id))
+	return m.scan(m.db.QueryRow(`SELECT id, spec, status, reason, cycles, failures, tokens_used, created_at, started_at, ended_at FROM experiments WHERE id = ?`, id))
 }
 
 // List returns all experiments, newest first.
 func (m *Manager) List() ([]Experiment, error) {
-	rows, err := m.db.Query(`SELECT id, spec, status, reason, cycles, failures, created_at, started_at, ended_at FROM experiments ORDER BY created_at DESC`)
+	rows, err := m.db.Query(`SELECT id, spec, status, reason, cycles, failures, tokens_used, created_at, started_at, ended_at FROM experiments ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +276,7 @@ func (m *Manager) scan(row interface{ Scan(...any) error }) (Experiment, error) 
 	var e Experiment
 	var spec, created string
 	var started, ended sql.NullString
-	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &created, &started, &ended); err != nil {
+	if err := row.Scan(&e.ID, &spec, &e.Status, &e.Reason, &e.Cycles, &e.Failures, &e.TokensUsed, &created, &started, &ended); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Experiment{}, ErrNotFound
 		}
@@ -262,7 +300,7 @@ func (m *Manager) Events(id string, after int64, limit int) ([]Event, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := m.db.Query(`SELECT seq, kind, cycle, trigger, tools, text, model, duration_ms, created_at
+	rows, err := m.db.Query(`SELECT seq, kind, cycle, trigger, tools, text, model, duration_ms, tokens, created_at
 		FROM experiment_events WHERE experiment_id = ? AND seq > ? ORDER BY seq LIMIT ?`, id, after, limit)
 	if err != nil {
 		return nil, err
@@ -272,7 +310,7 @@ func (m *Manager) Events(id string, after int64, limit int) ([]Event, error) {
 	for rows.Next() {
 		var ev Event
 		var tools, created string
-		if err := rows.Scan(&ev.Seq, &ev.Kind, &ev.Cycle, &ev.Trigger, &tools, &ev.Text, &ev.Model, &ev.Duration, &created); err != nil {
+		if err := rows.Scan(&ev.Seq, &ev.Kind, &ev.Cycle, &ev.Trigger, &tools, &ev.Text, &ev.Model, &ev.Duration, &ev.Tokens, &created); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(tools), &ev.Tools)
@@ -391,7 +429,14 @@ func (m *Manager) loop(ctx context.Context, id string, e Experiment) {
 			m.finish(id, Completed, fmt.Sprintf("reached max_minutes %d", cur.Spec.MaxMinutes))
 			return
 		}
-		m.cycle(ctx, cur, trigger)
+		if cur.TokensUsed >= cur.Spec.MaxTokens {
+			m.finish(id, Completed, fmt.Sprintf("token budget exhausted: used %d of %d", cur.TokensUsed, cur.Spec.MaxTokens))
+			return
+		}
+		if !m.cycle(ctx, cur, trigger) {
+			m.finish(id, Paused, "provider reported no token usage; the budget cannot be enforced, so the experiment was paused")
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -420,7 +465,9 @@ func (m *Manager) finish(id string, to Status, reason string) {
 
 // cycle runs one bounded agent turn. The agent gets a compact task contract,
 // not the full history: objective, account, symbols, cycle number, limits.
-func (m *Manager) cycle(ctx context.Context, e Experiment, trigger string) {
+// It returns false when the provider reported no usage, so the token budget
+// cannot be enforced; unknown usage is never treated as free.
+func (m *Manager) cycle(ctx context.Context, e Experiment, trigger string) bool {
 	n := e.Cycles + 1
 	prompt := fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q.
 Objective: %s
@@ -436,19 +483,25 @@ Use tools to observe current data for these symbols on venue %q. Decide one of: 
 	dur := m.now().Sub(start).Milliseconds()
 	if ctx.Err() != nil {
 		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: "cancelled", Duration: dur})
-		return
+		return true
 	}
 	if err != nil {
 		m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = failures + 1 WHERE id = ?`, e.ID)
 		m.event(e.ID, Event{Kind: "cycle_error", Cycle: n, Trigger: trigger, Text: err.Error(), Duration: dur})
-		return
+		return true
 	}
 	var tools []string
 	for _, t := range resp.ToolsUsed {
 		tools = append(tools, t.Name)
 	}
-	m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = 0 WHERE id = ?`, e.ID)
-	m.event(e.ID, Event{Kind: "cycle", Cycle: n, Trigger: trigger, Tools: tools, Text: resp.Content, Model: resp.Model, Duration: dur})
+	tokens := 0
+	if resp.Usage != nil {
+		tokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+	}
+	m.db.Exec(`UPDATE experiments SET cycles = cycles + 1, failures = 0, tokens_used = tokens_used + ? WHERE id = ?`, tokens, e.ID)
+	m.event(e.ID, Event{Kind: "cycle", Cycle: n, Trigger: trigger, Tools: tools, Text: resp.Content, Model: resp.Model,
+		Duration: dur, Tokens: tokens})
+	return resp.Usage != nil
 }
 
 func (m *Manager) setStatus(id string, s Status, reason string) error {
@@ -468,7 +521,7 @@ func (m *Manager) event(id string, ev Event) {
 	if ev.Tools == nil {
 		tools = []byte("[]")
 	}
-	m.db.Exec(`INSERT INTO experiment_events (experiment_id, kind, cycle, trigger, tools, text, model, duration_ms, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ev.Kind, ev.Cycle, ev.Trigger, string(tools), ev.Text, ev.Model, ev.Duration,
-		m.now().Format(time.RFC3339Nano))
+	m.db.Exec(`INSERT INTO experiment_events (experiment_id, kind, cycle, trigger, tools, text, model, duration_ms, tokens, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ev.Kind, ev.Cycle, ev.Trigger, string(tools), ev.Text, ev.Model, ev.Duration,
+		ev.Tokens, m.now().Format(time.RFC3339Nano))
 }
