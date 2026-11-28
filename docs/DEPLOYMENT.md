@@ -90,6 +90,14 @@ secrets:
 
 Orders still go only to the virtual account and are priced at that exchange's observed bid and ask. The container then needs outbound HTTPS to that exchange. Quotes older than 30 seconds are rejected.
 
+## Checking an installation
+
+```bash
+docker compose exec atum atum doctor
+```
+
+`atum doctor` makes no network calls and never creates accounts, tokens or a missing database. It reports READY, DEGRADED or BLOCKED for each of: configuration and environment overrides, the data directory and free disk space, API token file permissions, database integrity, reconciliation of every fictional account, the quote source for the watchlist, the configured model provider (resolved but not called), and MCP allowlists (including execution tools that will be refused). It exits non-zero if anything is BLOCKED.
+
 ## Operating
 
 | Task | Command |

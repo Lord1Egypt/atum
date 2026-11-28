@@ -106,4 +106,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | G5H (part) | Reviewed, embedded, versioned core and 7 persona prompts; persona selected per experiment with server-recorded version; stale versions refused; `/api/v1/personas`; Runs selector | `claude/g5h-persona-prompts` (#17) | `internal/prompts` tests, `TestPersonaPromptAndVersionRecorded`, ui_check PASS |
 
+| G2A (L01) | `atum doctor`: offline installation checks with READY/DEGRADED/BLOCKED; runs in the container; part of the smoke test | `claude/g2a-doctor` (#19) | `cmd/atum/doctor_test.go`, container run READY |
+
 Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

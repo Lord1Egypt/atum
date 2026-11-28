@@ -56,7 +56,7 @@ Offline evidence only. "PASS (partial)" means the listed part passes and the res
 | G0 audit and baseline | PASS | REPOSITORY-AUDIT.md (29 findings), baseline logs |
 | G1 virtual accounting, risk, security | PASS (offline) | gateway, ledger, auth and concurrency tests; external-execution denial tests |
 | G2 Docker, config, offline workflow | PASS (amd64) | `scripts/smoke-offline.sh`; arm64 build NOT RUN; hosted CI NOT RUN |
-| G2A clean onboarding / System Doctor | NOT RUN | no doctor command yet |
+| G2A clean onboarding / System Doctor | PASS (offline) | `atum doctor` (#19), READY in the container; invalid-config cases unit tested |
 | G3 data and MCP | PASS (partial) | stdio MCP hardened; Streamable HTTP, cTrader connector BLOCKED (credentials) / not built |
 | G4 model registry | PASS (partial) | Chat Completions plus registry, mock round trips; Responses API, monetary budgets not built; live providers BLOCKED |
 | G5 autonomous runtime | PASS (partial) | experiments, triggers, restart and stop; ten parallel sessions not yet demonstrated (limit is `experiments.max_running`) |
@@ -88,4 +88,4 @@ Offline evidence only. "PASS (partial)" means the listed part passes and the res
 2. G6 minimum: a deterministic replay arena with train/validation/held-out windows, a no-trade baseline and cost-inclusive metrics, reusing the causal backtester.
 3. G3: read-only cTrader connector, with offline fixtures first, then your credentials.
 4. G4: Responses API, monetary budgets with prices, and per-experiment model selection.
-5. G7A: a focused security sweep across all new surfaces, plus a System Doctor command (G2A).
+5. G7A: a focused security sweep across all new surfaces.

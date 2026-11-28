@@ -92,6 +92,8 @@ func main() {
 		err = serve()
 	case "healthcheck":
 		err = healthcheck()
+	case "doctor":
+		err = doctor()
 	case "auth-token":
 		err = printAuthToken()
 	case "backup":
@@ -137,6 +139,7 @@ Usage: atum <command> [options]
 Core:
   serve                  Start the Atum server
   healthcheck            Exit 0 if the local server is healthy (container probe)
+  doctor                 Check configuration, storage, ledger, quotes, model and MCP setup
   auth-token             Print the API bearer token
   backup <file>          Write a consistent SQLite snapshot (safe while serving)
   init                   Interactive setup wizard (configure everything)

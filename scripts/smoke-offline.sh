@@ -31,6 +31,8 @@ curl -s "$BASE/" | grep -q "<title>" || fail "dashboard not served"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/exchanges")" = 401 ] || fail "API reachable without token"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' "$BASE/api/v1/exchanges")" = 403 ] || fail "foreign origin accepted"
 
+dc exec -T atum atum doctor | tail -1 | grep -q "Overall: READY" || fail "doctor not READY"
+
 TOKEN=$(dc exec -T atum atum auth-token)
 AUTH="Authorization: Bearer ${TOKEN}"
 
@@ -74,4 +76,4 @@ curl -s -H "$AUTH" "$BASE/api/v1/accounts/$ACCT/orders?format=csv" | head -1 | g
 dc exec -T atum atum backup /var/lib/atum/backups/smoke.db | grep -q "integrity ok" || fail "backup"
 if dc logs atum 2>&1 | grep -qF "$TOKEN"; then fail "token found in logs"; fi
 
-echo "PASS: offline smoke (health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, accounts and CSV export, backup, no token in logs)"
+echo "PASS: offline smoke (doctor, health, auth, origin, dashboard, scripted fictional order, restart persistence, autonomous experiment, accounts and CSV export, backup, no token in logs)"
