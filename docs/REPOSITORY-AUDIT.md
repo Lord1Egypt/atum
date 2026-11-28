@@ -1,0 +1,65 @@
+# ATUM repository audit (RD-002 gate G0)
+
+**Audited revision:** `77061eab9a27ce92ddee70e523ae40c69356ba05` (GitHub `main`, 2026-11-28), then `13acb3e` (removal of `.commandcode/` only).
+**Auditor:** Claude Code (developer role, AGENTS.md). Independent Codex review has not happened yet.
+**Method:** I ran the baseline toolchain commands and did a targeted read of the core execution, risk, API, MCP and backtest paths. Every finding below is marked **VERIFIED (code read)**, **VERIFIED (test)** or **HYPOTHESIS**. This is not yet a line-by-line audit of all ~20k lines of Go.
+
+## 1. Baseline results
+
+| Command | Exit | Notes |
+|---|---|---|
+| `go version` | 0 | go1.25.0 linux/amd64, matching `go.mod` (`go 1.25.0`). The README's "Go 1.21+" is stale. |
+| `go mod verify` | 0 | All modules verified. |
+| `go vet ./...` | 0 | No findings. |
+| `go build ./cmd/atum` | 0 | |
+| `go test ./...` | 0 | 25 packages pass, 63 `_test.go` files. |
+| `go test -race ./...` | 1 → 0 | At baseline 24/25 packages passed. `internal/subagent` failed with a **data race in the test mock** `mockSubAgent` (bool fields written in `Start` and read in `Status`), not in production code. I fixed it with `atomic.Bool` in `manager_test.go`; `-race -count=3` now passes. |
+| Web build (`web/`, `tsc -b && vite build`) | NOT RUN | The only lockfile is `bun.lock`, and Bun is not installed on the audit host. |
+| CLI/plugin Bun tests | NOT RUN | Same reason: no Bun. |
+| Docker | NOT RUN | The repository has no Dockerfile or Compose file (RD2-014 confirmed). |
+
+Every `go.mod` requirement is marked `// indirect`, even direct imports such as chi, sqlite and yaml. Running `go mod tidy` would fix the metadata. It does not change the build.
+
+## 2. Inventory
+
+- About 20,200 lines of non-test Go in `cmd/` and `internal/`. The largest files are `cmd/atum/main.go` (2,422 lines), `internal/agent/tools.go` (1,073), `internal/adapter/bybit/bybit.go` (849) and `internal/adapter/binance/binance.go` (656).
+- The SQLite schema (`internal/database/migrations.go`) has these tables: trade_episodes, semantic_rules, user_profile, conversations, audit_log, knowledge_graph, candle_cache, alerts and alert_history. **There are no tables for virtual accounts, orders, fills, a ledger, experiments, runs or budgets.** Migrations are unversioned `CREATE ... IF NOT EXISTS` statements (RD2-013 confirmed).
+- `serve()` (`cmd/atum/main.go:176`) registers only the Binance and Bybit adapters, built from the config. **The simulation adapter is never registered in the server.** A default install therefore has no execution venue at all, and a configured install has only real exchanges (RD2-006 confirmed).
+
+## 3. Findings register
+
+Severity follows AGENTS.md: P0 is a critical boundary violation or severe data corruption; P1 is a high-impact correctness or security defect.
+
+| ID | Sev | Status | Finding | Evidence |
+|---|---|---|---|---|
+| G0-01 | **P0** | VERIFIED (code read) | **Real-money execution can be reached from chat.** `place_order` → `execPlaceOrder` calls `adapter.PlaceOrder` on whatever adapter is selected. When Binance is configured without `environment: testnet`, that is a signed `POST https://api.binance.com/api/v3/order`. No risk check, confirmation or mode check sits in between. `agent.auto_trade` and `agent.confirmation` exist in the config but are **never read by any enforcement code**. | `internal/agent/tools.go:664-705`, `internal/adapter/binance/binance.go:223-243`, `internal/config/config.go:82-83` (grep finds no other use) |
+| G0-02 | **P0** | VERIFIED (code read) | **The risk check fails open.** With no risk engine, `risk_check` returns `{"allowed":true}`. | `internal/agent/tools.go:583-585` (RD2-001) |
+| G0-03 | **P0** | VERIFIED (code read) | **Fabricated $10,000 balance.** `risk_check` and `calculate_position_size` start from 10,000, add the real stablecoin balance, then subtract 10,000 only if the total exceeds it. A $0 account is reported as $10,000. A $5,000 account is reported as $15,000. | `internal/agent/tools.go:594-605, 637-649` |
+| G0-04 | **P0** | VERIFIED (code read) | **The simulator credits sells without holdings (ATUM-001).** On a SELL, `closePosition` silently does nothing when no position exists, and `balances["USDT"] += price*size` still runs. Selling assets you do not own creates money. | `internal/adapter/simulation/simulation.go:97-100,130-140` |
+| G0-05 | P1 | VERIFIED (code read) | **Simulator limit orders fill instantly at the market price (ATUM-002).** `PlaceOrder` ignores `Type` and `Price`, so every order fills immediately at the stored price. `CancelOrder` always errors and `GetOpenOrders` returns nil. | `simulation.go:80-112,142-148` |
+| G0-06 | P1 | VERIFIED (code read) | **The simulator has no spread (ATUM-003).** Bid equals ask equals last. The order book is a fabricated ±1 level of size 10, whatever the instrument's scale. | `simulation.go:59,73-77` |
+| G0-07 | P1 | VERIFIED (code read) | **Simulator state lives only in memory and uses float64 (ATUM-005/006).** Balances, positions and orders are lost on restart, and there are no fees in the simulator. | `simulation.go:13-23` |
+| G0-08 | **P0** | VERIFIED (code read) | **The inbound MCP server returns fabricated results (RD2-003).** `place_order` returns `{"order_id":"paper-001","status":"filled"}` without touching any state. `get_portfolio` returns a hardcoded 10,000 balance, `get_price` returns 0, and `get_positions` and `get_memory` return empty lists. | `internal/mcp/server.go:290-400` |
+| G0-09 | **P0** | VERIFIED (code read) | **The API has no authentication and CORS allows any origin.** Every `/api/v1/*` route, including `POST /chat`, which can reach G0-01, has no auth middleware. CORS is `AllowedOrigins: ["*"]` and the WebSocket `CheckOrigin` always returns true. The default bind is `127.0.0.1`, but any web page open in the operator's browser can make requests to it. | `internal/api/server.go:66-70,113-138`, `internal/api/websocket.go:134` (RD2-004, ATUM-008/009) |
+| G0-10 | P1 | VERIFIED (code read) | **The backtest fills on the same bar it decides on.** The strategy is evaluated on a window that includes the current bar's close, and the fill happens at that same `Close`. SL/TP are checked only against `Close`, never against bar high or low. Both bias results optimistically. | `internal/backtest/engine.go:60-100` (RD2-005, ATUM-004) |
+| G0-11 | P1 | VERIFIED (code read) | **`POST /api/v1/backtest` uses zero fees and zero slippage.** The handler leaves Maker/Taker/Slippage at 0, while the agent `backtest` tool uses 0.1% and 0.05%. The same request gives different results by path. | `internal/api/server.go:231-237` vs `internal/agent/tools.go:786-796` |
+| G0-12 | P1 | VERIFIED (code read) | **Provider endpoints are hardcoded and duplicated, and OpenRouter is a built-in route.** Base URLs are hardcoded in `agent.go:99-101,144,432` and again in `subagent/llm.go:37-42`, and both include `openrouter`. Arbitrary OpenAI-compatible endpoints cannot be configured (RD2-011). | |
+| G0-13 | P1 | VERIFIED (code read) | **The Gemini API key goes in the URL query string** (`...:generateContent?key=%s`), so it can leak into error messages, proxy logs and HTTP traces. Google accepts the `x-goog-api-key` header instead. | `internal/agent/agent.go:432` |
+| G0-14 | P1 | VERIFIED (code read) | **Sub-agent insights go to a context builder nobody reads (RD2-009).** `ctxBuilder` gets the insights, but the chat agent is built separately in `api.NewServer`. Line 468 says `_ = ctxBuilder // ctxBuilder will be used by chat engine in future`. | `cmd/atum/main.go:239,442-468` |
+| G0-15 | P1 | VERIFIED (code read) | **The agent loop only runs per request, with a fixed 10 tool iterations (RD2-007).** There is no experiment lifecycle. | `internal/agent/agent.go:21` |
+| G0-16 | P1 | VERIFIED (code read) | **The MCP client supports only stdio subprocesses (RD2-012).** | `internal/api/server.go:81`, `internal/mcp/client.go` |
+| G0-17 | P1 | VERIFIED (inventory) | **No Dockerfile, Compose file, `.env.example` or CI test workflow (RD2-014).** The only workflow is `claude.yml`, an owner-triggered Claude Code workflow. | |
+| G0-18 | P1 | HYPOTHESIS | The strategy-library corpus (4,405 files) has only 32 reported usable backtests (RD2-015). I have not rerun it. | `strategy-library/BACKTEST_RESULTS.md` |
+| G0-19 | P2 | VERIFIED (code read) | `go.mod` marks every requirement `// indirect`. | `go.mod` |
+
+## 4. Remediation order
+
+G1 must pass before any autonomous virtual mutation is enabled (RD-002 §12).
+
+1. **G1-a: research-only execution boundary.** Order tools reach only an ATUM-owned virtual venue, and external adapters are execution-denied regardless of config. Risk checks fail closed and the fabricated balances are removed. MCP stubs return explicit `unsupported` instead of fake fills. Regression tests cover G0-01/02/03/08.
+2. **G1-b: simulator accounting.** Reject sells without holdings, model a bid/ask spread and fees, and reject limit orders until they are really supported. Regression tests cover G0-04/05/06.
+3. **G1-c: API auth and origin policy.** Bearer token from a secret file or environment variable, a CORS allowlist and a WebSocket origin check. Tests cover G0-09.
+4. **G1-d: backtest causality.** Fill at the next bar's open and check SL/TP against bar high and low. Give both entry points the same cost model. Tests cover G0-10/11.
+5. **G1-e: persistent virtual ledger.** Fixed-point amounts, SQLite tables for accounts, orders, fills and ledger, idempotency keys and per-account isolation. Tests cover G0-07 and RD2-013.
+
+After G1 comes G2: Docker, `.env.example` and the offline fixture demo.

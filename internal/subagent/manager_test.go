@@ -2,28 +2,29 @@ package subagent
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 type mockSubAgent struct {
 	name    string
-	started bool
-	stopped bool
+	started atomic.Bool
+	stopped atomic.Bool
 }
 
 func (m *mockSubAgent) Name() string { return m.name }
 func (m *mockSubAgent) Start(ctx context.Context) error {
-	m.started = true
+	m.started.Store(true)
 	<-ctx.Done()
 	return nil
 }
 func (m *mockSubAgent) Stop() error {
-	m.stopped = true
+	m.stopped.Store(true)
 	return nil
 }
 func (m *mockSubAgent) Status() SubAgentStatus {
-	return SubAgentStatus{Name: m.name, Running: m.started && !m.stopped}
+	return SubAgentStatus{Name: m.name, Running: m.started.Load() && !m.stopped.Load()}
 }
 
 func TestManager_RegisterAndStart(t *testing.T) {
@@ -41,7 +42,7 @@ func TestManager_RegisterAndStart(t *testing.T) {
 	if len(statuses) != 1 {
 		t.Fatalf("expected 1 status, got %d", len(statuses))
 	}
-	if !agent.started {
+	if !agent.started.Load() {
 		t.Error("agent should be started")
 	}
 
