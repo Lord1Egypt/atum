@@ -26,6 +26,7 @@ import (
 	"github.com/Lord1Egypt/atum/internal/adapter/bybit"
 	"github.com/Lord1Egypt/atum/internal/api"
 	"github.com/Lord1Egypt/atum/internal/backtest"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
 	"github.com/Lord1Egypt/atum/internal/engine"
@@ -283,6 +284,21 @@ func serve() error {
 
 	defaultModel := cfg.Agent.Model.Primary
 
+	// Every sub-agent LLM request is charged to one durable daily budget;
+	// without it sub-agents run without inference.
+	var subMeter budget.Meter
+	if n := cfg.Agent.SubAgentMaxTokensPerDay; n >= 0 {
+		if n == 0 {
+			n = defaultSubAgentTokensPerDay
+		}
+		m, err := budget.NewDailyMeter(db, "sub-agents", int64(n))
+		if err != nil {
+			fmt.Printf("Sub-agent budget unavailable, sub-agent inference disabled: %v\n", err)
+		} else {
+			subMeter = m
+		}
+	}
+
 	// Load strategies from directory or use built-in defaults
 	var strategies []subagent.Strategy
 	if cfg.Agent.Analysis.StrategiesDir != "" {
@@ -315,7 +331,7 @@ func serve() error {
 		// Build an LLMCaller (may have empty model, sub-agents handle nil callers gracefully)
 		var caller *subagent.LLMCaller
 		if modelStr != "" {
-			caller = newSubAgentCaller(cfg, modelStr)
+			caller = newSubAgentCaller(cfg, modelStr, subMeter)
 		}
 
 		scanInterval := time.Duration(entry.ScanInterval) * time.Second
@@ -334,10 +350,10 @@ func serve() error {
 
 			var expertCaller, synthesisCaller *subagent.LLMCaller
 			if expertModel != "" {
-				expertCaller = newSubAgentCaller(cfg, expertModel)
+				expertCaller = newSubAgentCaller(cfg, expertModel, subMeter)
 			}
 			if synthesisModel != "" {
-				synthesisCaller = newSubAgentCaller(cfg, synthesisModel)
+				synthesisCaller = newSubAgentCaller(cfg, synthesisModel, subMeter)
 			}
 
 			ma := subagent.NewMarketAnalyst(subagent.MarketAnalystConfig{
@@ -585,9 +601,9 @@ func serve() error {
 // newSubAgentCaller resolves a "provider/model" string through the provider
 // registry. It returns nil (the sub-agent runs without an LLM) when the
 // provider is the scripted mock or cannot be resolved; the reason is printed.
-func newSubAgentCaller(cfg *config.Config, modelStr string) *subagent.LLMCaller {
+func newSubAgentCaller(cfg *config.Config, modelStr string, meter budget.Meter) *subagent.LLMCaller {
 	id, model, _ := strings.Cut(modelStr, "/")
-	if id == "mock" {
+	if id == "mock" || meter == nil {
 		return nil
 	}
 	prov, err := provider.Resolve(cfg.Providers, id)
@@ -595,8 +611,14 @@ func newSubAgentCaller(cfg *config.Config, modelStr string) *subagent.LLMCaller 
 		fmt.Printf("Sub-agent model %s unavailable: %v\n", modelStr, err)
 		return nil
 	}
-	return subagent.NewLLMCallerFromProvider(prov, model, cfg.Agent.Model.MaxTokens)
+	c := subagent.NewLLMCallerFromProvider(prov, model, cfg.Agent.Model.MaxTokens)
+	c.Meter = meter
+	return c
 }
+
+// defaultSubAgentTokensPerDay bounds sub-agent inference when the config
+// leaves sub_agent_max_tokens_per_day at 0.
+const defaultSubAgentTokensPerDay = 100_000
 
 // healthcheck exits non-zero unless the local server reports healthy. It
 // exists for container health checks in images without curl.

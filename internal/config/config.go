@@ -157,6 +157,10 @@ type AgentConfig struct {
 	ScanInterval  int             `yaml:"scan_interval"`
 	Watchlist     []string        `yaml:"watchlist"`
 	SubAgents     []SubAgentEntry `yaml:"sub_agents"`
+	// SubAgentMaxTokensPerDay is the hard daily budget (UTC day, input plus
+	// output tokens) for all sub-agent inference. 0 uses the default; a
+	// negative value disables sub-agent inference.
+	SubAgentMaxTokensPerDay int `yaml:"sub_agent_max_tokens_per_day"`
 	Model         ModelConfig     `yaml:"model"`
 	Analysis      AnalysisConfig  `yaml:"analysis"`
 }

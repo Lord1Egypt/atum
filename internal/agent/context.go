@@ -175,8 +175,11 @@ func (cb *ContextBuilder) BuildSystemPrompt(ctx context.Context) string {
 		cb.addMemoryContext(&b)
 	}
 
-	// Add sub-agent insights
-	cb.writeInsights(&b)
+	// Sub-agent insights are global and time-varying; experiment runs do not
+	// see them, so runs stay comparable and isolated.
+	if !scoped {
+		cb.writeInsights(&b)
+	}
 
 	b.WriteString(fmt.Sprintf("## Current Time\n%s UTC\n", time.Now().UTC().Format("2006-01-02 15:04:05")))
 

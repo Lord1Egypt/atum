@@ -183,7 +183,9 @@ func TestResponsesCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := NewLLMCallerFromProvider(prov, "m", 100).Call(context.Background(), "s", "u")
+	c := NewLLMCallerFromProvider(prov, "m", 100)
+	c.AllowUnmetered = true // protocol parsing only; metering is tested below
+	out, err := c.Call(context.Background(), "s", "u")
 	if err != nil || out != "risk-off" {
 		t.Fatalf("%q %v", out, err)
 	}

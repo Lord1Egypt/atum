@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
@@ -23,6 +24,12 @@ type LLMCaller struct {
 	// BaseURL is the full request endpoint (Gemini: the API base; the model
 	// path is added per call). Empty when the provider is unknown.
 	BaseURL string
+
+	// Meter, when set, budgets every request (reserve an upper bound, then
+	// settle actual usage). Without a meter requests are refused unless
+	// AllowUnmetered is set (tests and offline tools only).
+	Meter          budget.Meter
+	AllowUnmetered bool
 
 	prov provider.Resolved
 	err  error
@@ -86,21 +93,47 @@ func (c *LLMCaller) Call(ctx context.Context, systemPrompt, userMessage string) 
 
 func (c *LLMCaller) post(ctx context.Context, endpoint string, body map[string]any) ([]byte, error) {
 	raw, _ := json.Marshal(body)
+	var ticket budget.Ticket
+	switch {
+	case c.Meter != nil:
+		b, err := budget.UpperBound(len(raw), c.MaxTokens)
+		if err != nil {
+			return nil, err
+		}
+		if ticket, err = c.Meter.Reserve(ctx, b); err != nil {
+			return nil, fmt.Errorf("sub-agent %s: %w", c.Provider, err)
+		}
+	case !c.AllowUnmetered:
+		return nil, fmt.Errorf("sub-agent %s: %w: no budget meter configured", c.Provider, budget.ErrUndeterminable)
+	}
+	settle := func(o budget.Outcome, u budget.Usage) error {
+		if ticket == nil {
+			return nil
+		}
+		return ticket.Settle(o, u)
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
 	if err != nil {
+		settle(budget.NotSent, budget.Usage{})
 		return nil, err
 	}
 	c.prov.Apply(req, "")
 	resp, err := c.prov.Client().Do(req)
 	if err != nil {
+		settle(budget.Failed, budget.Usage{})
 		return nil, fmt.Errorf("%s request failed: %w", c.Provider, err)
 	}
 	respBody, err := provider.ReadBody(resp)
 	if err != nil {
+		settle(budget.Failed, budget.Usage{})
 		return nil, fmt.Errorf("%s response: %w", c.Provider, err)
 	}
 	if resp.StatusCode != 200 {
+		settle(budget.Failed, budget.Usage{})
 		return nil, provider.StatusError(c.Provider, resp, respBody)
+	}
+	if err := settle(budget.Completed, provider.ParseUsage(c.prov.Protocol, respBody)); err != nil {
+		return nil, fmt.Errorf("sub-agent %s: recording usage: %w", c.Provider, err)
 	}
 	return respBody, nil
 }
