@@ -27,7 +27,8 @@ Spec:
   "interval_seconds": 60,
   "max_cycles": 60,
   "max_minutes": 60,
-  "max_tokens": 200000
+  "max_tokens": 200000,
+  "trigger_move_pct": 1.0
 }
 ```
 
@@ -36,6 +37,7 @@ Spec:
 ## Behavior
 
 - **Cycle contract.** Each cycle gives the agent a compact task: the objective, the fictional account, the authorized symbols, the cycle number and its limit, the allowed decisions (observe, investigate, maintain, reduce or close, propose an order, abstain), and an explicit statement that abstaining is correct when there is no evidence. History is not replayed, which keeps token use bounded.
+- **Event triggers.** With `trigger_move_pct` above 0 (allowed range 0.05 to 50), ATUM checks prices deterministically, without a model call, about every 5 s between cycles. If any authorized symbol has moved at least that much since the price observed after the last cycle, the next cycle starts early. Early triggers are debounced: at least a quarter of the interval (and 5 s) must pass. Each cycle event records its trigger (`start`, `scheduled`, or `price_move: BTC/USDT +1.20% since last cycle`), and the agent's task contract states it.
 - **Token budget.** `max_tokens` (default 200,000, maximum 50,000,000) is a hard cap on the model input and output tokens the provider reports. Usage is added after every cycle, and once the cap is reached no new cycle starts; the status becomes `completed`, with "token budget exhausted" as the reason. If a provider reports **no usage**, the experiment is paused, because unknown usage is never treated as free. A cycle that fails partway may have used tokens that were not reported; those are not counted, and 3 failures end the run. The cap is enforced between cycles, so the cycle that crosses it is the last one; there is no reservation before dispatch yet.
 - **Bounds.** Each cycle times out after 5 minutes. The experiment completes at `max_cycles` or `max_minutes`. After 3 consecutive cycle failures it moves to `failed` instead of retrying forever.
 - **Cancellation.** Pause and stop cancel the in-flight cycle. The execution gateway rejects orders from a cancelled context, so a stopped experiment cannot place a late order. A cancelled cycle is not counted.
@@ -44,6 +46,6 @@ Spec:
 
 ## Current limitations (G5 part 1)
 
-- Cycles are scheduled at a fixed interval. Event-driven triggers (closed candles, price moves, position changes) are not implemented yet.
+- Only price-move triggers exist. Closed-candle, position-change and news/calendar triggers are not implemented yet.
 - One experiment uses the server's single configured model. Per-experiment model and provider selection, monetary budgets with prices, reservations before dispatch, and per-experiment accounts are later gates (G4, G5-D).
 - The dashboard does not yet show experiments; use the API.

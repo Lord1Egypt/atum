@@ -156,6 +156,7 @@ export interface ExperimentSpec {
   max_cycles?: number
   max_minutes?: number
   max_tokens?: number
+  trigger_move_pct?: number
 }
 
 export interface Experiment {

@@ -69,7 +69,15 @@ type Spec struct {
 	MaxMinutes int      `json:"max_minutes"`
 	// MaxTokens is a hard budget of model input+output tokens.
 	MaxTokens int `json:"max_tokens"`
+	// TriggerMovePct, when > 0, starts a cycle early if a symbol's price
+	// moved at least this percent since the last cycle (deterministic check,
+	// no model call). 0 disables event triggers.
+	TriggerMovePct float64 `json:"trigger_move_pct,omitempty"`
 }
+
+// PriceFunc returns the current price of a symbol on a venue; used by event
+// triggers.
+type PriceFunc func(ctx context.Context, venue, symbol string) (float64, error)
 
 // Experiment is the persisted state.
 type Experiment struct {
@@ -119,7 +127,13 @@ type Manager struct {
 	// unit scales Spec.IntervalS and MaxMinutes (seconds/minutes in
 	// production; tests shrink it).
 	unit time.Duration
+	// prices and checkEvery drive event triggers.
+	prices     PriceFunc
+	checkEvery time.Duration
 }
+
+// SetPriceFunc enables price-move triggers.
+func (m *Manager) SetPriceFunc(f PriceFunc) { m.prices = f }
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS experiments (
@@ -185,7 +199,7 @@ func NewManager(db *sql.DB, runner Runner, venueOK func(string) bool, maxRunning
 		maxRunning = 2
 	}
 	m := &Manager{db: db, runner: runner, venues: venueOK, maxRunning: maxRunning,
-		now: func() time.Time { return time.Now().UTC() }, running: map[string]context.CancelFunc{}, minInterval: MinInterval, unit: time.Second}
+		now: func() time.Time { return time.Now().UTC() }, running: map[string]context.CancelFunc{}, minInterval: MinInterval, unit: time.Second, checkEvery: 5 * time.Second}
 	rows, err := db.Query(`SELECT id FROM experiments WHERE status = ?`, Running)
 	if err != nil {
 		return nil, err
@@ -230,6 +244,9 @@ func (m *Manager) Create(spec Spec) (Experiment, error) {
 	}
 	if spec.MaxTokens == 0 {
 		spec.MaxTokens = DefaultMaxTokens
+	}
+	if spec.TriggerMovePct != 0 && (spec.TriggerMovePct < 0.05 || spec.TriggerMovePct > 50) {
+		return Experiment{}, fmt.Errorf("%w: trigger_move_pct must be 0 (off) or between 0.05 and 50", ErrInvalid)
 	}
 	if spec.MaxTokens < 0 || spec.MaxTokens > HardMaxTokens {
 		return Experiment{}, fmt.Errorf("%w: max_tokens must be between 1 and %d", ErrInvalid, HardMaxTokens)
@@ -444,8 +461,65 @@ func (m *Manager) loop(ctx context.Context, id string, e Experiment) {
 			m.finish(id, Failed, fmt.Sprintf("%d consecutive cycle failures", after.Failures))
 			return
 		}
-		trigger = "scheduled"
-		timer.Reset(interval)
+		var ok bool
+		if trigger, ok = m.wait(ctx, cur, interval); !ok {
+			return
+		}
+		timer.Reset(0)
+	}
+}
+
+// wait sleeps until the next scheduled cycle, or earlier when a watched
+// symbol moves by Spec.TriggerMovePct since this cycle. Early triggers are
+// debounced: at least a quarter of the interval (and MinInterval) must pass.
+func (m *Manager) wait(ctx context.Context, e Experiment, interval time.Duration) (string, bool) {
+	start := m.now()
+	scheduled := start.Add(interval)
+	ref := map[string]float64{}
+	if e.Spec.TriggerMovePct > 0 && m.prices != nil {
+		for _, s := range e.Spec.Symbols {
+			if p, err := m.prices(ctx, e.Spec.Venue, s); err == nil && p > 0 {
+				ref[s] = p
+			}
+		}
+	}
+	minGap := interval / 4
+	if minGap < m.minInterval {
+		minGap = m.minInterval
+	}
+	check := m.checkEvery
+	if check > interval {
+		check = interval
+	}
+	ticker := time.NewTicker(check)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-ticker.C:
+		}
+		now := m.now()
+		if !now.Before(scheduled) {
+			return "scheduled", true
+		}
+		if len(ref) == 0 || now.Sub(start) < minGap {
+			continue
+		}
+		for _, s := range e.Spec.Symbols {
+			base, ok := ref[s]
+			if !ok {
+				continue
+			}
+			p, err := m.prices(ctx, e.Spec.Venue, s)
+			if err != nil || p <= 0 {
+				continue
+			}
+			move := (p - base) / base * 100
+			if move >= e.Spec.TriggerMovePct || -move >= e.Spec.TriggerMovePct {
+				return fmt.Sprintf("price_move: %s %+.2f%% since last cycle", s, move), true
+			}
+		}
 	}
 }
 
@@ -469,12 +543,12 @@ func (m *Manager) finish(id string, to Status, reason string) {
 // cannot be enforced; unknown usage is never treated as free.
 func (m *Manager) cycle(ctx context.Context, e Experiment, trigger string) bool {
 	n := e.Cycles + 1
-	prompt := fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q.
+	prompt := fmt.Sprintf(`Autonomous research cycle %d of at most %d for experiment %q (trigger: %s).
 Objective: %s
 Fictional account (virtual venue): %s
 Authorized symbols: %s
 Use tools to observe current data for these symbols on venue %q. Decide one of: observe, investigate, maintain, reduce/close a virtual position, propose a virtual order, or abstain. Abstaining is correct when there is no evidence-backed opportunity. Every order is fictional and is checked by the execution gateway. Reply with a short decision summary, the evidence used and the next condition to review.`,
-		n, e.Spec.MaxCycles, e.Spec.Name, e.Spec.Objective, e.Spec.Venue, strings.Join(e.Spec.Symbols, ", "), e.Spec.Venue)
+		n, e.Spec.MaxCycles, e.Spec.Name, trigger, e.Spec.Objective, e.Spec.Venue, strings.Join(e.Spec.Symbols, ", "), e.Spec.Venue)
 
 	cctx, cancel := context.WithTimeout(ctx, CycleTimeout)
 	defer cancel()

@@ -323,3 +323,61 @@ func TestSchemaUpgradeAddsColumns(t *testing.T) {
 		t.Fatalf("old row after upgrade: %+v %v", e, err)
 	}
 }
+
+func TestPriceMoveTriggersEarlyCycle(t *testing.T) {
+	r := &fakeRunner{}
+	m := newManager(t, r, "")
+	m.checkEvery = time.Millisecond
+	var price atomic.Int64
+	price.Store(10000)
+	m.SetPriceFunc(func(_ context.Context, venue, symbol string) (float64, error) {
+		return float64(price.Load()), nil
+	})
+	sp := spec(10)
+	sp.IntervalS = 8_000 // 8 s at the test unit; debounce is 2 s, so only a trigger starts cycle 2 early
+	sp.TriggerMovePct = 1
+	e, err := m.Create(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Start(e.ID)
+	for r.calls.Load() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	price.Store(10050) // +0.5%: below the threshold
+	time.Sleep(100 * time.Millisecond)
+	if r.calls.Load() != 1 {
+		t.Fatalf("sub-threshold move triggered a cycle")
+	}
+	price.Store(10200) // +2%
+	triggered := time.Now()
+	deadline := triggered.Add(6 * time.Second)
+	for r.calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if r.calls.Load() < 2 {
+		t.Fatal("price move did not trigger a cycle before the 8 s schedule")
+	}
+	m.Stop(e.ID)
+	events, _ := m.Events(e.ID, 0, 100)
+	var got string
+	for _, ev := range events {
+		if ev.Kind == "cycle" && ev.Cycle == 2 {
+			got = ev.Trigger
+		}
+	}
+	// Relative to the price observed after the last cycle (10000 or 10050).
+	if !strings.HasPrefix(got, "price_move: BTC/USDT +") || !strings.HasSuffix(got, "since last cycle") {
+		t.Fatalf("trigger %q", got)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !strings.Contains(r.prompts[1], "trigger: price_move") {
+		t.Fatalf("prompt does not state the trigger: %s", r.prompts[1])
+	}
+	bad := spec(1)
+	bad.TriggerMovePct = 0.001
+	if _, err := m.Create(bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("tiny threshold must be rejected: %v", err)
+	}
+}

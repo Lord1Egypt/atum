@@ -102,4 +102,6 @@ Each fix is a separate stacked pull request on the Gitea development repository.
 
 | part of G5-D | Read-only accounts API: exact balances, cost basis, live reconciliation; order history in JSON and formula-safe CSV export | `claude/g5d-accounts-api` (#15) | `TestAccountsAPI`, Docker smoke |
 
+| G0-15 (part) | Deterministic price-move triggers for experiments (debounced; trigger recorded and stated to the agent); Runs form field | `claude/g5e-event-triggers` (#16) | `TestPriceMoveTriggersEarlyCycle`, web build |
+
 Still open: G0-15 (event triggers), G0-16 (MCP HTTP), G0-18, G0-20, G0-22, plus the G4 budget/Responses/streaming work listed in docs/PROVIDER-COMPATIBILITY.md belong to later gates (G2 Docker, G3 data/MCP, G4 provider registry, G5 runtime). The in-memory `simulation.SimAdapter` remains for tests and fixtures; the running server uses the ledger venue.

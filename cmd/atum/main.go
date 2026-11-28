@@ -399,6 +399,17 @@ func serve() error {
 	if err != nil {
 		return fmt.Errorf("experiments: %w", err)
 	}
+	expMgr.SetPriceFunc(func(ctx context.Context, venue, symbol string) (float64, error) {
+		adp, ok := adapters[venue]
+		if !ok {
+			return 0, fmt.Errorf("unknown venue %s", venue)
+		}
+		p, err := adp.GetPrice(ctx, symbol)
+		if err != nil {
+			return 0, err
+		}
+		return p.Last, nil
+	})
 	srv.SetExperimentManager(expMgr)
 	defer expMgr.Shutdown()
 
