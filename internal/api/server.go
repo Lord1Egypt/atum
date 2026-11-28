@@ -202,9 +202,14 @@ func (s *Server) Router() chi.Router {
 }
 
 func (s *Server) Start(ctx context.Context, addr string) error {
+	// ReadHeaderTimeout bounds slow-header (Slowloris) connections. No
+	// overall read/write timeout: chat responses and the WebSocket are long.
 	srv := &http.Server{
-		Addr:    addr,
-		Handler: s.router,
+		Addr:              addr,
+		Handler:           s.router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	go func() {

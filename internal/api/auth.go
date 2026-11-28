@@ -57,13 +57,6 @@ func writeAuthError(w http.ResponseWriter, status int, msg string) {
 	w.Write([]byte(`{"error":"` + msg + `"}`))
 }
 
-// originAllowed reports whether a browser Origin header is on the allowlist.
-// Requests without an Origin (non-browser clients) are allowed; they still
-// need a valid token.
-func originAllowed(origin string, allowed []string) bool {
-	return originAllowedFor(origin, "", allowed)
-}
-
 // originAllowedFor also accepts a same-origin request: an Origin whose host
 // equals the request's Host. A page on another site cannot send that Origin.
 func originAllowedFor(origin, host string, allowed []string) bool {
@@ -123,6 +116,7 @@ func requestLogger(next http.Handler) http.Handler {
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		start := time.Now()
 		next.ServeHTTP(ww, r)
-		log.Printf("%s %s %d %s", r.Method, r.URL.Path, ww.Status(), time.Since(start).Round(time.Microsecond))
+		// %q escapes control characters, so a crafted path cannot forge log lines.
+		log.Printf("%s %q %d %s", r.Method, r.URL.Path, ww.Status(), time.Since(start).Round(time.Microsecond))
 	})
 }

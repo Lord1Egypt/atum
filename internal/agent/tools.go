@@ -2,6 +2,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -30,6 +31,22 @@ type ToolCall struct {
 	ID    string         `json:"id"`
 	Name  string         `json:"name"`
 	Input map[string]any `json:"input"`
+	// ArgsError is set when the model sent arguments that are not a JSON
+	// object; such a call is answered with an error and never executed.
+	ArgsError string `json:"-"`
+}
+
+// parseToolArgs decodes model-supplied tool arguments. Empty input means no
+// arguments; anything that is not a JSON object is an error.
+func parseToolArgs(raw []byte) (map[string]any, string) {
+	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+		return map[string]any{}, ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, "invalid tool arguments (expected a JSON object): " + err.Error()
+	}
+	return m, ""
 }
 
 // ToolResult holds the result of executing a tool.
@@ -284,17 +301,11 @@ func (tr *ToolRegistry) Definitions() []ToolDef {
 	return defs
 }
 
-// builtinTools is the set of tool names handled internally.
-var builtinTools = map[string]bool{
-	"get_price": true, "get_candles": true, "analyze_market": true,
-	"get_balances": true, "get_positions": true, "risk_check": true,
-	"calculate_position_size": true, "place_order": true,
-	"cancel_order": true, "get_open_orders": true, "backtest": true,
-	"create_alert": true, "list_alerts": true, "delete_alert": true,
-}
-
 // Execute runs a tool and returns the result.
 func (tr *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolResult {
+	if call.ArgsError != "" {
+		return ToolResult{ID: call.ID, Content: call.ArgsError, IsError: true}
+	}
 	if s, ok := ScopeFrom(ctx); ok {
 		scoped, err := tr.applyScope(s, call)
 		if err != nil {

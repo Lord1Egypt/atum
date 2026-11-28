@@ -93,12 +93,11 @@ func (mt *meter) Reserve(ctx context.Context, b budget.Bound) (budget.Ticket, er
 }
 
 type ticket struct {
-	mt      *meter
-	tokens  int64
-	cost    float64
-	bound   budget.Bound
-	once    sync.Once
-	settled bool
+	mt     *meter
+	tokens int64
+	cost   float64
+	bound  budget.Bound
+	once   sync.Once
 }
 
 // Settle converts the reservation into a charge:

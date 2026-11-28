@@ -208,7 +208,10 @@ func (cb *ContextBuilder) addPortfolioSnapshot(ctx context.Context, b *strings.B
 			continue
 		}
 		shown++
-		label := strings.Title(name)
+		label := name
+		if name != "" {
+			label = strings.ToUpper(name[:1]) + name[1:]
+		}
 		if execution.IsVirtual(adp) {
 			label += " (fictional account)"
 		} else {

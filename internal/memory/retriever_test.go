@@ -89,7 +89,7 @@ func TestRetriever_IncludesProfile(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if ctx.Profile == nil || len(ctx.Profile) == 0 {
+	if len(ctx.Profile) == 0 {
 		t.Error("expected profile in context")
 	}
 	if ctx.Profile["trading_style"] != "scalping" {

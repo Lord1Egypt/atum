@@ -207,9 +207,8 @@ func (a *Agent) runAnthropic(ctx context.Context, prov provider.Resolved, model,
 					"text": block.Text,
 				})
 			case "tool_use":
-				var input map[string]any
-				json.Unmarshal(block.Input, &input)
-				tc := ToolCall{ID: block.ID, Name: block.Name, Input: input}
+				input, argsErr := parseToolArgs(block.Input)
+				tc := ToolCall{ID: block.ID, Name: block.Name, Input: input, ArgsError: argsErr}
 				toolCalls = append(toolCalls, tc)
 				allToolsUsed = append(allToolsUsed, tc)
 				assistantContent = append(assistantContent, map[string]any{
@@ -363,10 +362,8 @@ func (a *Agent) runOpenAI(ctx context.Context, prov provider.Resolved, model, sy
 
 		// Execute tools and add results
 		for _, tc := range choice.Message.ToolCalls {
-			var input map[string]any
-			json.Unmarshal([]byte(tc.Function.Arguments), &input)
-
-			toolCall := ToolCall{ID: tc.ID, Name: tc.Function.Name, Input: input}
+			input, argsErr := parseToolArgs([]byte(tc.Function.Arguments))
+			toolCall := ToolCall{ID: tc.ID, Name: tc.Function.Name, Input: input, ArgsError: argsErr}
 			allToolsUsed = append(allToolsUsed, toolCall)
 
 			result := a.tools.Execute(ctx, toolCall)
@@ -476,8 +473,9 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 
 		var textParts []string
 		var functionCalls []struct {
-			Name string
-			Args map[string]any
+			Name    string
+			Args    map[string]any
+			ArgsErr string
 		}
 
 		for _, part := range gr.Candidates[0].Content.Parts {
@@ -485,12 +483,12 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 				textParts = append(textParts, part.Text)
 			}
 			if part.FunctionCall != nil {
-				var args map[string]any
-				json.Unmarshal(part.FunctionCall.Args, &args)
+				args, argsErr := parseToolArgs(part.FunctionCall.Args)
 				functionCalls = append(functionCalls, struct {
-					Name string
-					Args map[string]any
-				}{Name: part.FunctionCall.Name, Args: args})
+					Name    string
+					Args    map[string]any
+					ArgsErr string
+				}{Name: part.FunctionCall.Name, Args: args, ArgsErr: argsErr})
 			}
 		}
 
@@ -522,7 +520,7 @@ func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, sy
 		var responseParts []map[string]any
 		for j, fc := range functionCalls {
 			// Gemini calls carry no ID; make one unique within the run.
-			tc := ToolCall{ID: fmt.Sprintf("gemini-%d-%d-%s", i, j, fc.Name), Name: fc.Name, Input: fc.Args}
+			tc := ToolCall{ID: fmt.Sprintf("gemini-%d-%d-%s", i, j, fc.Name), Name: fc.Name, Input: fc.Args, ArgsError: fc.ArgsErr}
 			allToolsUsed = append(allToolsUsed, tc)
 			result := a.tools.Execute(ctx, tc)
 			responseParts = append(responseParts, map[string]any{

@@ -160,7 +160,10 @@ func (a *Adapter) klines(ctx context.Context, params url.Values) ([]adapter.Cand
 	if err != nil {
 		return nil, fmt.Errorf("get candles: %w", err)
 	}
+	return parseKlines(resp)
+}
 
+func parseKlines(resp []byte) ([]adapter.Candle, error) {
 	var raw [][]json.RawMessage
 	if err := json.Unmarshal(resp, &raw); err != nil {
 		return nil, fmt.Errorf("parse klines: %w", err)
@@ -171,20 +174,24 @@ func (a *Adapter) klines(ctx context.Context, params url.Values) ([]adapter.Cand
 		if len(k) < 6 {
 			continue
 		}
+		// A field that fails to parse is an error, never a zero price.
 		var tsMs float64
-		var openS, highS, lowS, closeS, volS string
-		json.Unmarshal(k[0], &tsMs)
-		json.Unmarshal(k[1], &openS)
-		json.Unmarshal(k[2], &highS)
-		json.Unmarshal(k[3], &lowS)
-		json.Unmarshal(k[4], &closeS)
-		json.Unmarshal(k[5], &volS)
-
-		o, _ := strconv.ParseFloat(openS, 64)
-		h, _ := strconv.ParseFloat(highS, 64)
-		l, _ := strconv.ParseFloat(lowS, 64)
-		c, _ := strconv.ParseFloat(closeS, 64)
-		v, _ := strconv.ParseFloat(volS, 64)
+		if err := json.Unmarshal(k[0], &tsMs); err != nil {
+			return nil, fmt.Errorf("parse kline time: %w", err)
+		}
+		var vals [5]float64
+		for j := range vals {
+			var s string
+			if err := json.Unmarshal(k[j+1], &s); err != nil {
+				return nil, fmt.Errorf("parse kline field %d: %w", j+1, err)
+			}
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return nil, fmt.Errorf("parse kline field %d: %w", j+1, err)
+			}
+			vals[j] = f
+		}
+		o, h, l, c, v := vals[0], vals[1], vals[2], vals[3], vals[4]
 
 		candles = append(candles, adapter.Candle{
 			Open:      o,

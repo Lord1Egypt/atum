@@ -85,7 +85,7 @@ func (h *LLMHandler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	// Run the agent (context injection + tool use loop)
 	resp, err := h.agent.Run(r.Context(), msgs)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("%s", err.Error()))
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 

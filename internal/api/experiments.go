@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -134,7 +135,9 @@ func (s *Server) expAction(fn func(*experiment.Manager, string) (experiment.Expe
 			return
 		}
 		if s.audit != nil {
-			s.audit.Log("operator", "experiment."+string(e.Status), map[string]any{"experiment_id": e.ID}, "")
+			if err := s.audit.Log("operator", "experiment."+string(e.Status), map[string]any{"experiment_id": e.ID}, ""); err != nil {
+				log.Printf("audit log write failed for experiment %s: %v", e.ID, err)
+			}
 		}
 		writeJSON(w, http.StatusOK, e)
 	}

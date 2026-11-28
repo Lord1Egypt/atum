@@ -93,9 +93,8 @@ func (a *Agent) runResponses(ctx context.Context, prov provider.Resolved, model,
 					}
 				}
 			case "function_call":
-				var args map[string]any
-				json.Unmarshal([]byte(head.Arguments), &args)
-				calls = append(calls, ToolCall{ID: head.CallID, Name: head.Name, Input: args})
+				args, argsErr := parseToolArgs([]byte(head.Arguments))
+				calls = append(calls, ToolCall{ID: head.CallID, Name: head.Name, Input: args, ArgsError: argsErr})
 				// The function_call item must be echoed back before its output.
 				input = append(input, item)
 			}

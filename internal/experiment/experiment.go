@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -618,7 +619,8 @@ func (m *Manager) Shutdown() {
 		}
 	}
 	ts := m.now().Format(time.RFC3339Nano)
-	m.inTx(func(tx *sql.Tx) error {
+	// If this fails, restart recovery pauses the experiments instead.
+	if err := m.inTx(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT id FROM experiments WHERE status = ?`, Running)
 		if err != nil {
 			return err
@@ -626,7 +628,10 @@ func (m *Manager) Shutdown() {
 		var ids []string
 		for rows.Next() {
 			var id string
-			rows.Scan(&id)
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
 			ids = append(ids, id)
 		}
 		rows.Close()
@@ -640,7 +645,9 @@ func (m *Manager) Shutdown() {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		log.Printf("experiment shutdown: pausing running experiments failed: %v", err)
+	}
 }
 
 func (m *Manager) loop(ctx context.Context, h *runHandle, e Experiment, mt *meter) {

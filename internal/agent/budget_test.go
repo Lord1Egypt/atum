@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -152,7 +155,7 @@ func TestPartialUsageKeptWhenLaterCallFails(t *testing.T) {
 			w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"c","type":"function","function":{"name":"get_balances","arguments":"{}"}}]}}],"usage":{"prompt_tokens":11,"completion_tokens":2}}`))
 			return
 		}
-		http.Error(w, "overloaded", 503)
+		http.Error(w, "overloaded", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
@@ -178,5 +181,32 @@ func TestExhaustedBudgetSendsNothing(t *testing.T) {
 	b := budgetAgent(t, provider.ChatCompletions, srv.URL, 0)
 	if _, err := b.Run(budget.WithMeter(context.Background(), &recMeter{}), []Message{{Role: "user", Content: "go"}}); !errors.Is(err, budget.ErrInvalid) || hits.Load() != 0 {
 		t.Fatalf("max_tokens 0: err %v hits %d", err, hits.Load())
+	}
+}
+
+// Malformed model tool arguments are answered with an error and the tool is
+// not executed (previously they silently became empty input).
+func TestMalformedToolArgumentsNotExecuted(t *testing.T) {
+	var n atomic.Int32
+	var secondBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"c","type":"function","function":{"name":"place_order","arguments":"{not json"}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		secondBody = string(b)
+		w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	defer srv.Close()
+	a := budgetAgent(t, provider.ChatCompletions, srv.URL, 64)
+	if _, err := a.Run(context.Background(), []Message{{Role: "user", Content: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(secondBody, "invalid tool arguments") {
+		t.Fatalf("model must be told its arguments were invalid: %s", secondBody)
+	}
+	if !strings.Contains(fmt.Sprint(parseToolArgs([]byte(""))), "map[]") {
+		t.Fatal("empty arguments mean no arguments")
 	}
 }
