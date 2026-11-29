@@ -1,0 +1,148 @@
+name: CI
+
+# Untrusted-safe: runs on pull requests with read-only permissions, no
+# secrets and no paid services. Gitea Actions also reads this directory.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go build ./cmd/atum
+
+  go-security:
+    # Pinned scanner versions (go install verifies module checksums).
+    # govulncheck and staticcheck must be clean. gosec is report-only:
+    # its remaining findings were reviewed by hand (docs/SECURITY-AUDIT.md)
+    # and the report is kept as an artifact.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install pinned scanners
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+      - name: govulncheck
+        run: "$(go env GOPATH)/bin/govulncheck ./..."
+      - name: staticcheck
+        run: "$(go env GOPATH)/bin/staticcheck ./..."
+      - name: gosec (report)
+        run: "$(go env GOPATH)/bin/gosec -quiet -no-fail -fmt=sarif -out=gosec.sarif ./..."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.server_url == 'https://github.com'
+        with:
+          name: gosec-report
+          path: gosec.sarif
+
+  arm64-build:
+    # Cross-compiles the server and dashboard-free binary for linux/arm64
+    # (ThothOS target). This proves the build, not device compatibility.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build linux/arm64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o atum-linux-arm64 ./cmd/atum
+      - name: Vet linux/arm64
+        run: GOOS=linux GOARCH=arm64 go vet ./...
+
+  bun:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.14
+      - name: Dashboard build
+        working-directory: web
+        run: bun install --frozen-lockfile && bun run build
+      - name: CLI tests
+        working-directory: cli
+        run: bun install --frozen-lockfile && bun test
+      - name: Plugin runtime tests
+        working-directory: plugins/runtime
+        run: bun install --frozen-lockfile && bun test
+
+  docker:
+    # Image build and smoke test need a Docker daemon. They run on GitHub's
+    # hosted runners only: the self-hosted Gitea runner deliberately gives job
+    # containers no Docker socket.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compose config
+        run: docker compose config --quiet
+      - name: Build image
+        run: docker compose build
+      - name: Offline smoke test
+        run: scripts/smoke-offline.sh
+      - name: Secret scan (gitleaks v8.28.0, working tree)
+        run: >
+          docker run --rm -v "$PWD":/repo:ro
+          zricethezav/gitleaks@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          dir /repo --redact --no-banner
+      - name: Trivy filesystem scan (0.67.2)
+        run: >
+          docker run --rm -v "$PWD":/src:ro
+          aquasec/trivy@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08
+          fs --quiet --exit-code 1 --scanners vuln,misconfig
+          --skip-dirs /src/strategy-library --skip-dirs /src/web/node_modules /src
+      - name: Trivy image scan
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro
+          aquasec/trivy@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08
+          image --quiet --exit-code 1 atum:local
+      - name: SBOM (CycloneDX)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD":/out
+          aquasec/trivy@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08
+          image --quiet --format cyclonedx -o /out/sbom.cdx.json atum:local
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+      - name: Build linux/arm64 image
+        run: |
+          # tonistiigi/binfmt qemu-v9.2.2
+          docker run --privileged --rm tonistiigi/binfmt@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6 --install arm64
+          docker buildx create --use
+          docker buildx build --platform linux/arm64 -t atum:arm64 .

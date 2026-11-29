@@ -2,19 +2,21 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"net/url"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/Lord1Egypt/atum/internal/adapter"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
 	"github.com/Lord1Egypt/atum/internal/memory"
+	"github.com/Lord1Egypt/atum/internal/provider"
 	"github.com/Lord1Egypt/atum/internal/risk"
 )
 
@@ -41,24 +43,39 @@ type Response struct {
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
+	// Unknown is true when at least one provider response carried no usage
+	// metadata, so the totals are a lower bound.
+	Unknown bool `json:"usage_unknown,omitempty"`
 }
 
 // Agent orchestrates the LLM + tool use loop.
 type Agent struct {
-	cfg      *config.Config
-	tools    *ToolRegistry
-	context  *ContextBuilder
-	memory   *memory.Store
+	cfg     *config.Config
+	tools   *ToolRegistry
+	context *ContextBuilder
+	memory  *memory.Store
+	// sessionID is stable for the agent's lifetime and sent to providers
+	// that document a session header.
+	sessionID string
+	// global is the process-wide daily budget (see SetGlobalMeter).
+	global *budget.DailyMeter
 }
 
 // New creates a new market agent.
 func New(cfg *config.Config, adapters map[string]adapter.TradingAdapter, riskEngine *risk.Engine, mem *memory.Store, bus *engine.EventBus, db *sql.DB) *Agent {
 	return &Agent{
-		cfg:     cfg,
-		tools:   NewToolRegistry(adapters, riskEngine, bus, db),
-		context: NewContextBuilder(cfg, adapters, riskEngine, mem),
-		memory:  mem,
+		sessionID: uuid.NewString(),
+		cfg:       cfg,
+		tools:     NewToolRegistry(adapters, riskEngine, bus, db),
+		context:   NewContextBuilder(cfg, adapters, riskEngine, mem),
+		memory:    mem,
 	}
+}
+
+// SetSubAgentInsight feeds a sub-agent's latest analysis into this agent's
+// system prompt.
+func (a *Agent) SetSubAgentInsight(eventType, text string) {
+	a.context.SetSubAgentInsight(eventType, text)
 }
 
 // SetMCPBridge connects external MCP tools to the agent.
@@ -73,45 +90,47 @@ func (a *Agent) SetAlertService(svc AlertService) {
 
 // Run executes the agent loop: build context → send to LLM → handle tool calls → repeat.
 func (a *Agent) Run(ctx context.Context, messages []Message) (*Response, error) {
-	provider := a.cfg.Agent.Model.Provider()
-	apiKey := a.cfg.Agent.Model.ResolveAPIKey()
+	providerID := a.cfg.Agent.Model.Provider()
 	model := a.cfg.Agent.Model.ModelName()
 
-	if provider == "" || model == "" {
+	if providerID == "" || model == "" {
 		return nil, fmt.Errorf("no LLM model configured. Run: atum models setup")
 	}
-	if apiKey == "" && provider != "ollama" {
-		return nil, fmt.Errorf("no API key found for %s", provider)
+	// Order idempotency keys are namespaced by this run, so provider tool-call
+	// IDs (which may repeat across runs or restarts) never collide.
+	ctx = withRunID(ctx, uuid.NewString())
+	if providerID == "mock" {
+		return a.runMock(ctx, model, messages)
+	}
+	prov, err := provider.Resolve(a.cfg.Providers, providerID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Build rich system prompt with real-time data
 	systemPrompt := a.context.BuildSystemPrompt(ctx)
-	toolDefs := a.tools.Definitions()
+	toolDefs := a.tools.DefinitionsFor(ctx)
 
 	var allToolsUsed []ToolCall
 	var totalUsage Usage
 
-	switch provider {
-	case "anthropic":
-		return a.runAnthropic(ctx, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
-	case "openai", "deepseek", "openrouter", "ollama":
-		baseURL := map[string]string{
-			"openai":     "https://api.openai.com/v1",
-			"deepseek":   "https://api.deepseek.com/v1",
-			"openrouter": "https://openrouter.ai/api/v1",
-			"ollama":     "http://localhost:11434/v1",
-		}[provider]
-		return a.runOpenAI(ctx, baseURL, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
-	case "google":
-		return a.runGoogle(ctx, apiKey, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	switch prov.Protocol {
+	case provider.Anthropic:
+		return a.runAnthropic(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	case provider.ChatCompletions:
+		return a.runOpenAI(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
+	case provider.Responses:
+		return a.runResponses(ctx, prov, model, systemPrompt, messages, toolDefs)
+	case provider.Gemini:
+		return a.runGoogle(ctx, prov, model, systemPrompt, messages, toolDefs, allToolsUsed, totalUsage)
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s", provider)
+		return nil, fmt.Errorf("unsupported protocol %q for provider %s", prov.Protocol, prov.ID)
 	}
 }
 
 // ─── Anthropic Agent Loop ────────────────────────────────────────────
 
-func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runAnthropic(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build Anthropic messages
 	var anthMsgs []map[string]any
 	for _, m := range messages {
@@ -141,23 +160,9 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/messages"), raw)
 		if err != nil {
 			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-api-key", apiKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("anthropic request failed: %w", err)
-		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("anthropic API error (%d): %s", resp.StatusCode, string(respBody))
 		}
 
 		var ar struct {
@@ -168,19 +173,27 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 				Name  string          `json:"name,omitempty"`
 				Input json.RawMessage `json:"input,omitempty"`
 			} `json:"content"`
-			Model    string `json:"model"`
+			Model      string `json:"model"`
 			StopReason string `json:"stop_reason"`
-			Usage    struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
+			Usage      *struct {
+				InputTokens              int64 `json:"input_tokens"`
+				OutputTokens             int64 `json:"output_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(respBody, &ar); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += ar.Usage.InputTokens
-		totalUsage.OutputTokens += ar.Usage.OutputTokens
+		u := budget.Usage{}
+		if ar.Usage != nil {
+			u = budget.Usage{Known: true, OutputTokens: ar.Usage.OutputTokens,
+				InputTokens: ar.Usage.InputTokens + ar.Usage.CacheCreationInputTokens + ar.Usage.CacheReadInputTokens}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		// Check if we have tool calls
 		var textParts []string
@@ -196,9 +209,8 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 					"text": block.Text,
 				})
 			case "tool_use":
-				var input map[string]any
-				json.Unmarshal(block.Input, &input)
-				tc := ToolCall{ID: block.ID, Name: block.Name, Input: input}
+				input, argsErr := parseToolArgs(block.Input)
+				tc := ToolCall{ID: block.ID, Name: block.Name, Input: input, ArgsError: argsErr}
 				toolCalls = append(toolCalls, tc)
 				allToolsUsed = append(allToolsUsed, tc)
 				assistantContent = append(assistantContent, map[string]any{
@@ -253,7 +265,7 @@ func (a *Agent) runAnthropic(ctx context.Context, apiKey, model, systemPrompt st
 
 // ─── OpenAI-compatible Agent Loop ────────────────────────────────────
 
-func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runOpenAI(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build OpenAI messages
 	oaiMsgs := []map[string]any{
 		{"role": "system", "content": systemPrompt},
@@ -288,24 +300,9 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 		}
 
 		raw, _ := json.Marshal(body)
-		req, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewReader(raw))
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/chat/completions"), raw)
 		if err != nil {
 			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("request failed: %w", err)
-		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
 		}
 
 		var or struct {
@@ -324,17 +321,22 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Model string `json:"model"`
-			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+			Usage *struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(respBody, &or); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += or.Usage.PromptTokens
-		totalUsage.OutputTokens += or.Usage.CompletionTokens
+		u := budget.Usage{}
+		if or.Usage != nil {
+			u = budget.Usage{Known: true, InputTokens: or.Usage.PromptTokens, OutputTokens: or.Usage.CompletionTokens}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		if len(or.Choices) == 0 {
 			return nil, fmt.Errorf("no response from model")
@@ -362,10 +364,8 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 
 		// Execute tools and add results
 		for _, tc := range choice.Message.ToolCalls {
-			var input map[string]any
-			json.Unmarshal([]byte(tc.Function.Arguments), &input)
-
-			toolCall := ToolCall{ID: tc.ID, Name: tc.Function.Name, Input: input}
+			input, argsErr := parseToolArgs([]byte(tc.Function.Arguments))
+			toolCall := ToolCall{ID: tc.ID, Name: tc.Function.Name, Input: input, ArgsError: argsErr}
 			allToolsUsed = append(allToolsUsed, toolCall)
 
 			result := a.tools.Execute(ctx, toolCall)
@@ -386,7 +386,7 @@ func (a *Agent) runOpenAI(ctx context.Context, baseURL, apiKey, model, systemPro
 
 // ─── Google Gemini Agent Loop ────────────────────────────────────────
 
-func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
+func (a *Agent) runGoogle(ctx context.Context, prov provider.Resolved, model, systemPrompt string, messages []Message, toolDefs []ToolDef, allToolsUsed []ToolCall, totalUsage Usage) (*Response, error) {
 	// Build Gemini contents
 	var contents []map[string]any
 	for _, m := range messages {
@@ -429,29 +429,18 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 		}
 
 		raw, _ := json.Marshal(body)
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
-		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(raw))
+		// The key travels in the x-goog-api-key header, never in the URL,
+		// so it cannot appear in errors or logs.
+		respBody, done, err := a.providerCall(ctx, prov, prov.Endpoint("/models/"+url.PathEscape(model)+":generateContent"), raw)
 		if err != nil {
 			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("google request failed: %w", err)
-		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("google API error (%d): %s", resp.StatusCode, string(respBody))
 		}
 
 		var gr struct {
 			Candidates []struct {
 				Content struct {
 					Parts []struct {
-						Text         string          `json:"text,omitempty"`
+						Text         string `json:"text,omitempty"`
 						FunctionCall *struct {
 							Name string          `json:"name"`
 							Args json.RawMessage `json:"args"`
@@ -459,17 +448,26 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 					} `json:"parts"`
 				} `json:"content"`
 			} `json:"candidates"`
-			UsageMetadata struct {
-				PromptTokenCount     int `json:"promptTokenCount"`
-				CandidatesTokenCount int `json:"candidatesTokenCount"`
+			UsageMetadata *struct {
+				PromptTokenCount        int64 `json:"promptTokenCount"`
+				CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+				ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
+				ToolUsePromptTokenCount int64 `json:"toolUsePromptTokenCount"`
 			} `json:"usageMetadata"`
 		}
 		if err := json.Unmarshal(respBody, &gr); err != nil {
+			done(budget.Usage{})
 			return nil, fmt.Errorf("parse response: %w", err)
 		}
-
-		totalUsage.InputTokens += gr.UsageMetadata.PromptTokenCount
-		totalUsage.OutputTokens += gr.UsageMetadata.CandidatesTokenCount
+		u := budget.Usage{}
+		if m := gr.UsageMetadata; m != nil {
+			// Thinking tokens are billed as output.
+			u = budget.Usage{Known: true, InputTokens: m.PromptTokenCount + m.ToolUsePromptTokenCount,
+				OutputTokens: m.CandidatesTokenCount + m.ThoughtsTokenCount}
+		}
+		if err := totalUsage.add(u, done); err != nil {
+			return nil, err
+		}
 
 		if len(gr.Candidates) == 0 {
 			return nil, fmt.Errorf("no response from model")
@@ -477,8 +475,9 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 
 		var textParts []string
 		var functionCalls []struct {
-			Name string
-			Args map[string]any
+			Name    string
+			Args    map[string]any
+			ArgsErr string
 		}
 
 		for _, part := range gr.Candidates[0].Content.Parts {
@@ -486,12 +485,12 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 				textParts = append(textParts, part.Text)
 			}
 			if part.FunctionCall != nil {
-				var args map[string]any
-				json.Unmarshal(part.FunctionCall.Args, &args)
+				args, argsErr := parseToolArgs(part.FunctionCall.Args)
 				functionCalls = append(functionCalls, struct {
-					Name string
-					Args map[string]any
-				}{Name: part.FunctionCall.Name, Args: args})
+					Name    string
+					Args    map[string]any
+					ArgsErr string
+				}{Name: part.FunctionCall.Name, Args: args, ArgsErr: argsErr})
 			}
 		}
 
@@ -521,8 +520,9 @@ func (a *Agent) runGoogle(ctx context.Context, apiKey, model, systemPrompt strin
 
 		// Execute and add function responses
 		var responseParts []map[string]any
-		for _, fc := range functionCalls {
-			tc := ToolCall{ID: fc.Name, Name: fc.Name, Input: fc.Args}
+		for j, fc := range functionCalls {
+			// Gemini calls carry no ID; make one unique within the run.
+			tc := ToolCall{ID: fmt.Sprintf("gemini-%d-%d-%s", i, j, fc.Name), Name: fc.Name, Input: fc.Args, ArgsError: fc.ArgsErr}
 			allToolsUsed = append(allToolsUsed, tc)
 			result := a.tools.Execute(ctx, tc)
 			responseParts = append(responseParts, map[string]any{

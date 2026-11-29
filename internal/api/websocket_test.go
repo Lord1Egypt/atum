@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,5 +156,38 @@ func TestBroadcastToSubscribers(t *testing.T) {
 	_, _, err = conn2.ReadMessage()
 	if err != nil {
 		t.Fatalf("unsubscribed client (wildcard) should receive message: %v", err)
+	}
+}
+
+// Oversized client messages close the connection; subscriptions are capped.
+func TestWebSocketLimits(t *testing.T) {
+	hub, server := setupTestHub(t)
+	defer server.Close()
+	defer hub.Stop()
+
+	conn := dialWS(t, server.URL)
+	defer conn.Close()
+	for i := 0; i < wsMaxSubscriptions+20; i++ {
+		conn.WriteJSON(map[string]any{"type": "subscribe", "data": fmt.Sprintf("topic.%d", i)})
+	}
+	conn.WriteJSON(map[string]any{"type": "subscribe", "data": strings.Repeat("x", wsMaxTopicLen+1)})
+	time.Sleep(100 * time.Millisecond)
+	hub.mu.RLock()
+	for c := range hub.clients {
+		c.mu.Lock()
+		n := len(c.subscriptions)
+		c.mu.Unlock()
+		if n != wsMaxSubscriptions {
+			t.Errorf("subscriptions %d, want cap %d", n, wsMaxSubscriptions)
+		}
+	}
+	hub.mu.RUnlock()
+
+	big := dialWS(t, server.URL)
+	defer big.Close()
+	big.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", wsMaxMessage+1)))
+	big.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := big.ReadMessage(); err == nil {
+		t.Fatal("connection must be closed after an oversized message")
 	}
 }

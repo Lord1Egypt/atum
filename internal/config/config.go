@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Lord1Egypt/atum/internal/provider"
 )
 
 type Config struct {
@@ -18,6 +20,56 @@ type Config struct {
 	Agent         AgentConfig         `yaml:"agent"`
 	MCP           MCPConfig           `yaml:"mcp"`
 	Notifications NotificationsConfig `yaml:"notifications"`
+	Virtual       VirtualConfig       `yaml:"virtual"`
+	// Providers adds or overrides model providers (see internal/provider).
+	Providers   []provider.Spec   `yaml:"providers"`
+	Experiments ExperimentsConfig `yaml:"experiments"`
+}
+
+// ExperimentsConfig bounds autonomous experiments.
+type ExperimentsConfig struct {
+	// MaxRunning caps concurrently running experiments (default 2).
+	MaxRunning int `yaml:"max_running"`
+	// AllowedExternalTools lists exact external MCP tool names (as exposed,
+	// "server__tool") that experiment runs may call. Empty: none.
+	AllowedExternalTools []string `yaml:"allowed_external_tools"`
+}
+
+// VirtualConfig describes the persistent ATUM-owned fictional account that
+// receives the agent's orders. InitialBalance is applied only when the
+// account is first created; later changes never reset an existing account.
+type VirtualConfig struct {
+	Enabled        bool   `yaml:"enabled"`
+	Account        string `yaml:"account"`
+	QuoteAsset     string `yaml:"quote_asset"`
+	InitialBalance string `yaml:"initial_balance"`
+	FeeRate        string `yaml:"fee_rate"`
+	// QuoteSource names a configured exchange used as read-only price feed,
+	// or "synthetic" for the deterministic offline generator below. Empty
+	// means no quotes, so every virtual order is rejected.
+	QuoteSource string          `yaml:"quote_source"`
+	Synthetic   SyntheticConfig `yaml:"synthetic"`
+	// Accounts lists several independent fictional accounts, each its own
+	// venue (for example one per agent). Empty means the single account above.
+	Accounts []VirtualAccount `yaml:"accounts"`
+}
+
+// VirtualAccount is one fictional account; empty fields inherit the
+// single-account defaults.
+type VirtualAccount struct {
+	Name           string `yaml:"name"`
+	QuoteAsset     string `yaml:"quote_asset"`
+	InitialBalance string `yaml:"initial_balance"`
+	FeeRate        string `yaml:"fee_rate"`
+}
+
+// SyntheticConfig parameterizes the offline synthetic quote generator.
+type SyntheticConfig struct {
+	Seed            uint64             `yaml:"seed"`
+	IntervalSeconds int                `yaml:"interval_seconds"`
+	SpreadBps       float64            `yaml:"spread_bps"`
+	Volatility      float64            `yaml:"volatility"`
+	Symbols         map[string]float64 `yaml:"symbols"`
 }
 
 type MCPConfig struct {
@@ -30,11 +82,40 @@ type MCPServerEntry struct {
 	Args    []string `yaml:"args"`
 	Env     []string `yaml:"env,omitempty"`
 	Enabled bool     `yaml:"enabled"`
+	// AllowTools lists the server's tool names exposed to models. Empty
+	// exposes none. Execution-like tools are never exposed.
+	AllowTools     []string `yaml:"allow_tools"`
+	TimeoutSeconds int      `yaml:"timeout_seconds"`
+	// URL selects the Streamable HTTP transport instead of a command.
+	URL string `yaml:"url,omitempty"`
+	// AuthTokenEnv names the environment variable holding a bearer token.
+	AuthTokenEnv string            `yaml:"auth_token_env,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty"`
+	// AttestReadOnly is the operator's statement that the server, with the
+	// credentials configured here, cannot change any external state (orders,
+	// funds, messages): read-only scopes enforced by the provider. Tool
+	// names and annotations are not proof. Servers without it are not
+	// connected.
+	AttestReadOnly bool `yaml:"attest_read_only"`
 }
 
 type ServerConfig struct {
 	Host string `yaml:"host"`
 	Port int    `yaml:"port"`
+	// AllowedOrigins lists browser origins allowed to call the API (CORS and
+	// WebSocket). Requests with any other Origin are rejected.
+	AllowedOrigins []string `yaml:"allowed_origins"`
+	// StaticDir, when set, is the built dashboard served at "/".
+	StaticDir string `yaml:"static_dir"`
+	// AuthToken is resolved at startup from the environment or the data
+	// directory and is never read from or written to the config file.
+	AuthToken string `yaml:"-"`
+}
+
+// DefaultAllowedOrigins covers the dashboard served by ATUM and the Vite dev server.
+var DefaultAllowedOrigins = []string{
+	"http://127.0.0.1:9090", "http://localhost:9090",
+	"http://127.0.0.1:5173", "http://localhost:5173",
 }
 
 type DatabaseConfig struct {
@@ -78,15 +159,26 @@ type AnalysisConfig struct {
 }
 
 type AgentConfig struct {
-	Enabled       bool             `yaml:"enabled"`
-	AutoTrade     bool             `yaml:"auto_trade"`
-	Confirmation  bool             `yaml:"confirmation"`
-	MinConfidence float64          `yaml:"min_confidence"`
-	ScanInterval  int              `yaml:"scan_interval"`
-	Watchlist     []string         `yaml:"watchlist"`
-	SubAgents     []SubAgentEntry  `yaml:"sub_agents"`
-	Model         ModelConfig      `yaml:"model"`
-	Analysis      AnalysisConfig   `yaml:"analysis"`
+	Enabled       bool            `yaml:"enabled"`
+	AutoTrade     bool            `yaml:"auto_trade"`
+	Confirmation  bool            `yaml:"confirmation"`
+	MinConfidence float64         `yaml:"min_confidence"`
+	ScanInterval  int             `yaml:"scan_interval"`
+	Watchlist     []string        `yaml:"watchlist"`
+	SubAgents     []SubAgentEntry `yaml:"sub_agents"`
+	// SubAgentMaxTokensPerDay is the hard daily budget (UTC day, input plus
+	// output tokens) for all sub-agent inference. 0 uses the default; a
+	// negative value disables sub-agent inference.
+	SubAgentMaxTokensPerDay int `yaml:"sub_agent_max_tokens_per_day"`
+	// GlobalMaxTokensPerDay caps all model inference (chat, experiments,
+	// sub-agents) per UTC day; 0 uses the default of 1,000,000.
+	GlobalMaxTokensPerDay int `yaml:"global_max_tokens_per_day"`
+	// GlobalMaxCostUSDPerDay caps all model spending per UTC day at the
+	// configured prices; 0 means no USD cap. With a cap, models without
+	// configured prices are refused.
+	GlobalMaxCostUSDPerDay float64        `yaml:"global_max_cost_usd_per_day"`
+	Model                  ModelConfig    `yaml:"model"`
+	Analysis               AnalysisConfig `yaml:"analysis"`
 }
 
 type ModelConfig struct {
@@ -166,7 +258,15 @@ type AlertsConfig struct {
 
 func defaultConfig() *Config {
 	return &Config{
-		Server:   ServerConfig{Host: "127.0.0.1", Port: 9090},
+		Server: ServerConfig{Host: "127.0.0.1", Port: 9090, AllowedOrigins: DefaultAllowedOrigins},
+		Virtual: VirtualConfig{
+			Enabled: true, Account: "paper", QuoteAsset: "USDT",
+			InitialBalance: "10000", FeeRate: "0.001",
+			Synthetic: SyntheticConfig{
+				Seed: 1, IntervalSeconds: 5, SpreadBps: 2, Volatility: 0.0005,
+				Symbols: map[string]float64{"BTC/USDT": 65000, "ETH/USDT": 3200},
+			},
+		},
 		Database: DatabaseConfig{Path: "data/atum.db"},
 		Vault:    VaultConfig{Path: "data/vault.enc"},
 		Risk: RiskConfig{
@@ -234,7 +334,12 @@ func Save(cfg *Config, path string) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	return os.WriteFile(path, data, 0644)
+	// The config file can hold credentials (for example when the vault is
+	// unavailable), so it is private to the owner.
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 // SetField sets a config value by dot-separated key path (e.g. "server.port", "risk.max_leverage")

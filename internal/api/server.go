@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 	"github.com/Lord1Egypt/atum/internal/backtest"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/experiment"
+	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/mcp"
 	"github.com/Lord1Egypt/atum/internal/memory"
 	"github.com/Lord1Egypt/atum/internal/risk"
@@ -27,16 +31,21 @@ import (
 )
 
 type Server struct {
-	router   chi.Router
-	cfg      *config.Config
-	bus      *engine.EventBus
-	hub      *Hub
-	memory   *memory.Store
-	audit    *security.AuditLog
-	adapters map[string]adapter.TradingAdapter
-	agentMgr *subagent.AgentManager
-	ag       *agent.Agent
+	router      chi.Router
+	cfg         *config.Config
+	bus         *engine.EventBus
+	hub         *Hub
+	memory      *memory.Store
+	audit       *security.AuditLog
+	adapters    map[string]adapter.TradingAdapter
+	agentMgr    *subagent.AgentManager
+	ag          *agent.Agent
+	experiments *experiment.Manager
+	ledger      *ledger.Store
 }
+
+// Agent returns the chat agent, which also runs experiment cycles.
+func (s *Server) Agent() *agent.Agent { return s.ag }
 
 // SetAgentManager sets the sub-agent manager for agent status endpoints.
 func (s *Server) SetAgentManager(mgr *subagent.AgentManager) {
@@ -60,26 +69,67 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(requestLogger)
+	r.Use(securityHeaders)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(120 * time.Second))
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins: []string{"*"},
+		AllowedOrigins: cfg.Server.AllowedOrigins,
 		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE"},
 		AllowedHeaders: []string{"Content-Type", "Authorization"},
 	}))
+	// Origin checks and auth apply to the API and WebSocket routes. Static
+	// dashboard assets carry no data and are requested with an Origin header
+	// (module scripts), so they must not be filtered.
+	originCheck := rejectForeignOrigins(cfg.Server.AllowedOrigins)
+	tickets := newTicketStore()
+	tokenCheck := requireToken(cfg.Server.AuthToken, tickets)
+	auth := func(next http.Handler) http.Handler { return originCheck(tokenCheck(next)) }
 
 	ag := agent.New(cfg, adapters, riskEngine, mem, bus, db)
 
 	// Connect external MCP servers to agent
 	if len(cfg.MCP.Servers) > 0 {
 		mcpManager := mcp.NewClientManager()
+		mcpManager.SetAudit(func(server, tool string, argBytes, resultBytes int, d time.Duration, callErr error) {
+			details := map[string]any{"server": server, "tool": tool, "arg_bytes": argBytes, "result_bytes": resultBytes,
+				"duration_ms": d.Milliseconds(), "ok": callErr == nil}
+			if callErr != nil {
+				details["error"] = callErr.Error()
+			}
+			if audit != nil {
+				if err := audit.Log("agent", "mcp.call", details, ""); err != nil {
+					log.Printf("audit log write failed for MCP call %s/%s: %v", server, tool, err)
+				}
+			}
+		})
 		for _, srv := range cfg.MCP.Servers {
 			if !srv.Enabled {
 				continue
 			}
-			client := mcp.NewClient(srv.Name, srv.Command, srv.Args, srv.Env)
-			if err := mcpManager.Add(client); err != nil {
+			if err := mcpServerAllowed(srv); err != nil {
+				fmt.Printf("MCP server %s: not connected: %v\n", srv.Name, err)
+				continue
+			}
+			var client mcp.Conn
+			timeout := time.Duration(srv.TimeoutSeconds) * time.Second
+			if srv.URL != "" {
+				token := ""
+				if srv.AuthTokenEnv != "" {
+					token = os.Getenv(srv.AuthTokenEnv)
+				}
+				hc, err := mcp.NewHTTPClient(srv.Name, srv.URL, token, srv.Headers, timeout)
+				if err != nil {
+					fmt.Printf("MCP server %s: %v\n", srv.Name, err)
+					continue
+				}
+				client = hc
+			} else {
+				sc := mcp.NewClient(srv.Name, srv.Command, srv.Args, srv.Env)
+				sc.SetTimeout(timeout)
+				client = sc
+			}
+			if err := mcpManager.AddWithPolicy(client, mcp.Policy{Allow: srv.AllowTools}); err != nil {
 				fmt.Printf("MCP server %s: failed to connect: %v\n", srv.Name, err)
 				continue
 			}
@@ -95,7 +145,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	llm := NewLLMHandler(ag)
 
 	// WebSocket hub for real-time data
-	hub := NewHub()
+	hub := NewHubWithOrigins(cfg.Server.AllowedOrigins)
 	go hub.Run()
 	hub.SubscribeToEvents(bus, []string{
 		"market.*",
@@ -111,6 +161,7 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 	s.hub = hub
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(auth)
 		r.Get("/system/health", s.handleHealth)
 		r.Get("/system/version", s.handleVersion)
 		r.Post("/chat", llm.HandleChat)
@@ -132,13 +183,47 @@ func NewServer(cfg *config.Config, bus *engine.EventBus, mem *memory.Store, audi
 		// Sub-agent management
 		r.Get("/agents", s.handleListAgents)
 		r.Get("/agents/events", s.handleAgentEvents)
+
+		// Autonomous experiments
+		s.routeExperiments(r)
+
+		// Single-use WebSocket tickets (the token never goes in a URL)
+		r.Post("/auth/ws-ticket", tickets.handleIssue)
+
+		// Fictional accounts (read-only)
+		s.routeAccounts(r)
+
+		// Strategy evaluation (train/validation/held-out with baselines)
+		s.routeResearch(r)
 	})
 
 	// WebSocket endpoint
-	r.Get("/ws", hub.HandleWebSocket)
+	r.With(auth).Get("/ws", hub.HandleWebSocket)
+
+	// Built dashboard, when configured. Unknown /api paths stay 404 JSON.
+	r.With(auth).Handle("/api/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"error":"not found"}`))
+	}))
+	if cfg.Server.StaticDir != "" {
+		r.Handle("/*", staticHandler(cfg.Server.StaticDir))
+	}
 
 	s.router = r
 	return s
+}
+
+// mcpServerAllowed connects an external MCP server only if the operator
+// attested provider-enforced read-only credentials and allowlisted tools.
+func mcpServerAllowed(e config.MCPServerEntry) error {
+	if !e.AttestReadOnly {
+		return fmt.Errorf("attest_read_only is not set: an external server is connected only when its credentials are read-only on the provider side")
+	}
+	if len(e.AllowTools) == 0 {
+		return fmt.Errorf("allow_tools is empty: no tool would be exposed")
+	}
+	return nil
 }
 
 func (s *Server) Router() chi.Router {
@@ -146,9 +231,14 @@ func (s *Server) Router() chi.Router {
 }
 
 func (s *Server) Start(ctx context.Context, addr string) error {
+	// ReadHeaderTimeout bounds slow-header (Slowloris) connections. No
+	// overall read/write timeout: chat responses and the WebSocket are long.
 	srv := &http.Server{
-		Addr:    addr,
-		Handler: s.router,
+		Addr:              addr,
+		Handler:           s.router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	go func() {
@@ -172,6 +262,9 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(s.agentMgr.Statuses())
 }
 
+// maxBacktestDays bounds the history a single request may load.
+const maxBacktestDays = 3650
+
 func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Symbol    string  `json:"symbol"`
@@ -181,8 +274,16 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		Capital   float64 `json:"capital"`
 		Exchange  string  `json:"exchange"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Days < 0 || req.Days > maxBacktestDays {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("days must be between 1 and %d", maxBacktestDays))
+		return
+	}
+	if req.Capital < 0 || req.Capital > 1e12 || req.Capital != req.Capital {
+		writeError(w, http.StatusBadRequest, "capital must be a positive number up to 1e12")
 		return
 	}
 
@@ -208,7 +309,7 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 
 	adp, ok := s.adapters[req.Exchange]
 	if !ok {
-		http.Error(w, fmt.Sprintf(`{"error":"unknown exchange %q"}`, req.Exchange), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown exchange %q", req.Exchange))
 		return
 	}
 
@@ -217,13 +318,13 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 	from := now.AddDate(0, 0, -req.Days)
 	candles, err := loader.LoadCandles(r.Context(), req.Symbol, req.Timeframe, from, now)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"load candles: %s"}`, err), http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load candles: %s", err))
 		return
 	}
 
 	strat := backtest.GetBuiltinStrategy(req.Strategy)
 	if strat == nil {
-		http.Error(w, fmt.Sprintf(`{"error":"unknown strategy %q"}`, req.Strategy), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown strategy %q", req.Strategy))
 		return
 	}
 
@@ -234,9 +335,13 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		From:      from,
 		To:        now,
 		Capital:   req.Capital,
+		MakerFee:  backtest.DefaultMakerFee,
+		TakerFee:  backtest.DefaultTakerFee,
+		Slippage:  backtest.DefaultSlippage,
+		TradeSize: backtest.DefaultTradeSize(req.Capital, candles),
 	}, candles, strat)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"backtest run: %s"}`, err), http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("backtest run: %s", err))
 		return
 	}
 

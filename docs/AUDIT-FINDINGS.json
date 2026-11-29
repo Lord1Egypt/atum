@@ -1,0 +1,903 @@
+{
+ "schema": "atum-audit-findings/1",
+ "base": "e7d9a910f4ca9bd7b30aebcffe80de566ac2e130",
+ "head": "f797431dd217522c9d219a7633546b4884c3951d",
+ "severity_scale": {
+  "P0": "real-money or credential exposure, or corrupted accounting in normal use",
+  "P1": "breaks a safety, accounting, authorization or research-validity guarantee",
+  "P2": "wrong behaviour or misleading output with a workaround or limited impact",
+  "P3": "hardening or hygiene"
+ },
+ "note": "Statuses are the developer assessment; they are not independent verification.",
+ "findings": [
+  {
+   "id": "A01",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Budgets enforced only at cycle boundaries using the previous cycle cost",
+   "files": [
+    "internal/budget/budget.go",
+    "internal/agent/metered.go",
+    "internal/experiment/meter.go",
+    "internal/experiment/experiment.go",
+    "internal/subagent/llm.go",
+    "internal/budget/daily.go"
+   ],
+   "root_cause": "The loop compared cumulative spend before a cycle and reserved the previous cycle cost; tool iterations inside a cycle were unbounded. A test accepted 1,200 tokens against a 1,000-token budget.",
+   "remediation": "Every provider HTTP request (each tool iteration, all protocols, and sub-agent calls) reserves request-bytes + 256 input tokens and max_tokens output tokens through a durable SQLite meter with a guarded UPDATE; a request that does not fit is not sent. Settlement charges actual usage, or the full reservation for failed, cancelled or unreadable requests. Prices must be finite and non-negative. Restart recovery charges outstanding reservations in full. Sub-agent inference uses a durable daily budget.",
+   "regression_tests": [
+    "internal/experiment/remediation_test.go:TestTokenBudgetNeverOvershoots",
+    "TestCostCapReservesUpperBoundBeforeEachRequest",
+    "TestInvalidPricingRejected",
+    "TestFailedRequestChargesFullReservation",
+    "TestRestartChargesOutstandingReservations",
+    "internal/agent/budget_test.go:TestReserveBeforeEveryProviderRequest",
+    "TestExhaustedBudgetSendsNothing",
+    "internal/subagent/budget_test.go:TestSubAgentCallsAreBudgeted"
+   ],
+   "commits": [
+    "498f68c",
+    "3d56b7f",
+    "dd8234c"
+   ],
+   "evidence": "go test -race ./... exit 0 at final HEAD; overshoot test removed and replaced",
+   "residual": "The bound assumes providers bill at most one input token per request byte plus 256 and honour max_tokens. A provider that bills hidden categories beyond the request (for example undisclosed reasoning above max_tokens) would make the cap an estimate; such usage is detected when reported (usage above bound blocks further requests). Sub-agent budget is global per day, not attributed to experiments."
+  },
+  {
+   "id": "A02",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Missing usage metadata treated as zero",
+   "files": [
+    "internal/agent/agent.go",
+    "internal/agent/responses.go",
+    "internal/provider/usage.go"
+   ],
+   "root_cause": "Usage structs were values, so an absent usage object decoded as zero tokens.",
+   "remediation": "Usage is decoded through pointers for Chat Completions, Responses, Anthropic (cache tokens included) and Gemini (thoughts and tool-use prompt tokens included). Missing or invalid usage is Unknown, charges the full reservation and pauses the experiment until an operator resumes. Usage of successful calls is settled before a later call fails.",
+   "regression_tests": [
+    "internal/agent/budget_test.go:TestUsageKnownVsMissingAllProtocols",
+    "TestPartialUsageKeptWhenLaterCallFails",
+    "internal/experiment/remediation_test.go:TestMissingUsageChargesReservationAndPauses",
+    "TestUsageAboveBoundBlocksFurtherRequests",
+    "internal/subagent/budget_test.go:TestSubAgentMissingUsageBlocks"
+   ],
+   "commits": [
+    "498f68c",
+    "3d56b7f",
+    "dd8234c"
+   ],
+   "evidence": "tests pass under -race",
+   "residual": ""
+  },
+  {
+   "id": "A03",
+   "severity": "P1",
+   "status": "FIXED (with documented limits)",
+   "title": "Experiment authorization expressed only in prompts",
+   "files": [
+    "internal/agent/scope.go",
+    "internal/agent/tools.go",
+    "internal/agent/context.go"
+   ],
+   "root_cause": "All experiments shared one agent and tool registry; venue and symbol limits existed only in the prompt text.",
+   "remediation": "A Scope (experiment, venue, symbols) in the request context is enforced in ToolRegistry.Execute: account tools are pinned to the experiment venue, other fictional accounts are unreadable, symbols must be authorized, global alert mutations are denied. Scoped prompts exclude other accounts, the global watchlist, shared trade memory and sub-agent insights.",
+   "regression_tests": [
+    "internal/agent/scope_test.go:TestScopeBlocksCrossAccountAccess",
+    "TestMockProviderObeysScope",
+    "TestScopedPromptExcludesOtherAccounts"
+   ],
+   "commits": [
+    "fdf4b8d",
+    "669a114",
+    "dd8234c"
+   ],
+   "evidence": "TestScopeBlocksCrossAccountAccess fails on 498f68c (order filled on acct-b) and passes after the fix",
+   "residual": "No per-experiment memory namespace (experiments are excluded from shared memory instead). The WebSocket event stream is operator-wide, not per experiment (single-operator deployment). Model and persona are recorded per experiment but the model is process-wide."
+  },
+  {
+   "id": "A04",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Overlapping run generations after pause/resume",
+   "files": [
+    "internal/experiment/experiment.go"
+   ],
+   "root_cause": "Pause cancelled the context and removed the run from the map immediately; Start could launch a new worker while the old one was still inside a cycle and both wrote state.",
+   "remediation": "Each run has a persisted generation; every write from a run is fenced by generation; the run handle stays until the worker exits and Start joins it (bounded) or refuses with ErrTransition.",
+   "regression_tests": [
+    "internal/experiment/remediation_test.go:TestNoOverlapAfterPauseResume",
+    "TestRapidLifecycleTransitions",
+    "TestStaleMeterCannotReserve",
+    "experiment_test.go:TestPauseResumeStopCancelsInFlight",
+    "TestRestartPausesRunningExperiments",
+    "TestValidationAndCapacity"
+   ],
+   "commits": [
+    "3d56b7f",
+    "0ab9ce5"
+   ],
+   "evidence": "TestRapidLifecycleTransitions passes 3x under -race (60 cycles, max one active worker)",
+   "residual": ""
+  },
+  {
+   "id": "A05",
+   "severity": "P1",
+   "status": "FIXED (experiment and accounting paths); remaining low-severity unchecked errors documented",
+   "title": "Ignored database errors in the experiment manager",
+   "files": [
+    "internal/experiment/experiment.go",
+    "internal/experiment/meter.go",
+    "internal/security/audit.go",
+    "internal/agent/*.go",
+    "internal/adapter/binance/binance.go"
+   ],
+   "root_cause": "Exec results were ignored; cycle counters and events were separate writes.",
+   "remediation": "All experiment writes are checked; cycle counters and their event commit in one transaction; usage settlement and its event in one transaction; persistence failure stops the run (Failed, fail closed). Repository-wide gosec G104 triage fixed the cases that caused silent wrong behaviour (malformed tool arguments, kline parse errors, audit chain head).",
+   "regression_tests": [
+    "internal/experiment/remediation_test.go:TestCycleCommitFailureFailsClosed",
+    "TestUsageWriteFailureStopsRequests",
+    "TestRecoveryFailureIsReported",
+    "internal/agent/budget_test.go:TestMalformedToolArgumentsNotExecuted",
+    "internal/adapter/binance/binance_test.go:TestParseKlinesRejectsBadFields"
+   ],
+   "commits": [
+    "3d56b7f",
+    "4322e6d"
+   ],
+   "evidence": "database failures simulated with SQLite triggers RAISE(ABORT)",
+   "residual": "About 100 gosec G104 findings remain (deferred Close/Rollback, best-effort HTTP response writes, interactive setup Sscanf); reviewed and judged not to affect accounting or authorization. Disk-full was simulated through SQLite errors, not an actual full filesystem."
+  },
+  {
+   "id": "A06",
+   "severity": "P1",
+   "status": "FIXED (spot, UTC day)",
+   "title": "Daily loss limit never populated",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/ledger/store.go",
+    "internal/adapter/simulation/simulation.go"
+   ],
+   "root_cause": "PortfolioState left DailyPnL at zero, so the configured daily-loss limit could never trigger.",
+   "remediation": "DailyPnL = realized PnL net of fees for fills in the current UTC day (persisted per fill, ledger migration v2) + unrealized PnL of open positions at fresh valid bids when negative. Missing accounting or prices refuse new exposure; reducing sells stay allowed.",
+   "regression_tests": [
+    "internal/execution/remediation_test.go:TestDailyLossLimitFromRealized",
+    "TestDailyLossLimitFromUnrealized",
+    "TestDailyLossUnavailableFailsClosed",
+    "internal/ledger/ledger_test.go:TestRealizedOnDayBoundaryAndRestart"
+   ],
+   "commits": [
+    "ec0ca18"
+   ],
+   "evidence": "tests pass under -race",
+   "residual": "Fills recorded before migration v2 count as zero realized PnL. Quote currency is assumed to be the account quote asset (multi-currency conversion is not implemented)."
+  },
+  {
+   "id": "A07",
+   "severity": "P1",
+   "status": "FIXED (feature rejected, not implemented)",
+   "title": "Stop-loss used for risk sizing without any protective order",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/agent/tools.go"
+   ],
+   "root_cause": "stop_loss reduced computed trade risk although no venue held resting protective orders.",
+   "remediation": "Orders carrying stop_loss > 0 are refused with ErrUnenforcedStop; tool descriptions state stops are advisory and never active protection.",
+   "regression_tests": [
+    "internal/execution/remediation_test.go:TestUnenforcedStopLossRejected"
+   ],
+   "commits": [
+    "ec0ca18"
+   ],
+   "evidence": "test passes",
+   "residual": "Persistent protective orders are not implemented; risk per trade is bounded only by position and exposure limits."
+  },
+  {
+   "id": "A08",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Risk check and fill used different quotes",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/ledger/venue.go",
+    "internal/adapter/simulation/simulation.go"
+   ],
+   "root_cause": "The ledger venue re-quoted at fill time after the gateway authorized another quote.",
+   "remediation": "One validated snapshot (symbol, positive uncrossed bid/ask, spread <= 5%, age <= 30 s, not future-dated beyond 2 s) is authorized and filled (FillAtQuote).",
+   "regression_tests": [
+    "internal/ledger/ledger_test.go:TestGatewayFillUsesAuthorizedQuote",
+    "internal/execution/remediation_test.go:TestInvalidQuotesRejected"
+   ],
+   "commits": [
+    "ec0ca18"
+   ],
+   "evidence": "TestGatewayFillUsesAuthorizedQuote fails before the fix (authorized at 100, filled at 200) and passes after",
+   "residual": ""
+  },
+  {
+   "id": "A09",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Historical loader never advanced a cursor",
+   "files": [
+    "internal/backtest/data.go",
+    "internal/adapter/binance/binance.go",
+    "internal/adapter/bybit/bybit.go",
+    "internal/database/migrations.go",
+    "internal/alert/manager.go"
+   ],
+   "root_cause": "Each page requested the latest 200 candles; a past range returned recent or duplicated bars and an empty result counted as success.",
+   "remediation": "Windowed open-time pagination (RangeCandles for Binance and Bybit), validation, dedupe with conflict detection, closed bars only, gap report, ErrIncomplete unless covered, dataset SHA-256, cache keyed by source venue.",
+   "regression_tests": [
+    "internal/backtest/data_range_test.go:TestMultiPageHistoricalLoad",
+    "TestLatestOnlyAdapterCannotFakeHistory",
+    "TestGapsReportedNotHidden",
+    "TestDuplicatesDedupedConflictsRejected",
+    "TestInvalidOHLCVRejected",
+    "TestUnclosedBarExcluded",
+    "TestDatasetHashStable"
+   ],
+   "commits": [
+    "99db847"
+   ],
+   "evidence": "tests pass",
+   "residual": "Live Binance and Bybit range endpoints not exercised (no network calls in tests)."
+  },
+  {
+   "id": "A10",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Mock provider ignored scope; idempotency keys could collide",
+   "files": [
+    "internal/agent/mock.go",
+    "internal/agent/scope.go",
+    "internal/agent/tools.go",
+    "internal/ledger/store.go"
+   ],
+   "root_cause": "The mock picked the first virtual venue and global watchlist symbol; keys were tool-call IDs, which repeat across runs, and Gemini calls used the function name as ID.",
+   "remediation": "Mock uses the run scope; keys are experiment/run-UUID/call-ID; Gemini IDs are iteration-unique; reuse of a key for a different order is rejected (ErrIdempotencyConflict). Mock output is labeled \"Scripted mock agent (no model inference)\".",
+   "regression_tests": [
+    "internal/agent/scope_test.go:TestMockProviderObeysScope",
+    "internal/agent/idempotency_test.go:TestGeminiOrdersAcrossRunsAreDistinct",
+    "internal/ledger/ledger_test.go:TestIdempotencyConflictRejected"
+   ],
+   "commits": [
+    "fdf4b8d",
+    "ec0ca18",
+    "bbd03d3"
+   ],
+   "evidence": "Gemini test fails before the fix (one fill for two runs)",
+   "residual": ""
+  },
+  {
+   "id": "A11",
+   "severity": "P1",
+   "status": "PARTIAL (hardened; semantic read-only cannot be proven)",
+   "title": "MCP execution boundary relies on tool names",
+   "files": [
+    "internal/mcp/client.go",
+    "internal/mcp/http.go",
+    "internal/agent/mcpbridge.go"
+   ],
+   "root_cause": "Allowlists and name filters cannot prove a tool is read-only; stdio servers inherited every parent secret; HTTP calls ignored caller cancellation.",
+   "remediation": "Minimal subprocess environment; caller context through both transports; 64 KiB argument cap; 4 concurrent calls per HTTP server; existing default-deny allowlist, execution-name block, response caps, redirect refusal and untrusted labels kept.",
+   "regression_tests": [
+    "internal/mcp/client_test.go:TestStdioServerDoesNotInheritSecrets",
+    "TestStdioCallHonorsCancellation",
+    "TestOversizedArgumentsRejected",
+    "internal/mcp/http_test.go:TestFiveServerComposition"
+   ],
+   "commits": [
+    "33e90ca"
+   ],
+   "evidence": "tests pass",
+   "residual": "Only provider-side read-only credentials can make an external tool safe; the owner must supply such credentials and approve each allowlisted tool. Mock MCP servers do not prove real-provider compatibility."
+  },
+  {
+   "id": "A12",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Third-party script beside the operator token",
+   "files": [
+    "web/src/App.tsx",
+    "web/src/api/auth.ts",
+    "web/src/hooks/useWebSocket.ts",
+    "internal/api/auth.go",
+    "internal/api/wsticket.go"
+   ],
+   "root_cause": "TradingView embed in the authenticated page; token in localStorage; long-lived token in the WebSocket URL; CSP only frame-ancestors.",
+   "remediation": "Embed removed (local chart, real data only); 15 dead components with fabricated data removed; Google Fonts removed; token in sessionStorage; single-use 30 s WebSocket tickets; strict same-origin CSP.",
+   "regression_tests": [
+    "internal/api/auth_test.go:TestWebSocketAuthAndOrigin",
+    "TestTicketExpires",
+    "TestRequestLoggerOmitsQuery",
+    "internal/api/static_test.go",
+    "scripts/ui_check.py (CSP, storage, no widget, no third-party requests)"
+   ],
+   "commits": [
+    "a83245f"
+   ],
+   "evidence": "ui_check.py PASS in headless Chromium against the Compose stack",
+   "residual": "Token has no expiry or rotation endpoint (rotate by deleting data/auth_token and restarting); sessionStorage is still readable by script running in the page."
+  },
+  {
+   "id": "A13",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Synthetic and observed data not distinguished",
+   "files": [
+    "internal/adapter/types.go",
+    "internal/ledger/synthetic.go",
+    "internal/streaming/price_streamer.go",
+    "web/src/components/MarketOverview.tsx",
+    "web/src/components/PriceChart.tsx"
+   ],
+   "root_cause": "Prices carried no provenance; the dashboard labeled synthetic quotes LIVE; price history keyed by symbol mixed venues.",
+   "remediation": "Provenance (OBSERVED, SYNTHETIC, REPLAY, SIMULATED, HISTORICAL) and source on prices, events and candle responses; per-venue rows and history.",
+   "regression_tests": [
+    "internal/streaming/price_streamer_test.go:TestPriceStreamer_VenuesDoNotMix",
+    "internal/ledger/ledger_test.go:TestQuoteProvenanceLabels",
+    "scripts/ui_check.py (SYNTHETIC label)"
+   ],
+   "commits": [
+    "8fcc06a",
+    "80c2040"
+   ],
+   "evidence": "tests and ui_check pass",
+   "residual": "OBSERVED means fetched from an external API, not verified real-time."
+  },
+  {
+   "id": "N01",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Gemini orders replayed the first fill across runs",
+   "files": [
+    "internal/agent/agent.go"
+   ],
+   "root_cause": "Gemini tool-call ID was the function name.",
+   "remediation": "See A10.",
+   "regression_tests": [
+    "internal/agent/idempotency_test.go:TestGeminiOrdersAcrossRunsAreDistinct"
+   ],
+   "commits": [
+    "bbd03d3"
+   ],
+   "evidence": "fails before, passes after",
+   "residual": ""
+  },
+  {
+   "id": "N02",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Sub-agent inference was billed but never metered",
+   "files": [
+    "internal/subagent/llm.go",
+    "cmd/atum/main.go"
+   ],
+   "root_cause": "LLMCaller ignored usage and had no budget.",
+   "remediation": "Durable daily meter; calls without a meter are refused.",
+   "regression_tests": [
+    "internal/subagent/budget_test.go"
+   ],
+   "commits": [
+    "dd8234c"
+   ],
+   "evidence": "tests pass",
+   "residual": ""
+  },
+  {
+   "id": "N03",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "MCP stdio servers inherited all parent secrets",
+   "files": [
+    "internal/mcp/client.go"
+   ],
+   "root_cause": "cmd.Env = os.Environ() + configured env.",
+   "remediation": "Minimal environment.",
+   "regression_tests": [
+    "TestStdioServerDoesNotInheritSecrets"
+   ],
+   "commits": [
+    "33e90ca"
+   ],
+   "evidence": "test passes",
+   "residual": ""
+  },
+  {
+   "id": "N04",
+   "severity": "P1",
+   "status": "FIXED (owner may veto the toolchain change)",
+   "title": "Unsupported Go toolchain and vulnerable modules",
+   "files": [
+    "go.mod",
+    "go.sum",
+    "Dockerfile"
+   ],
+   "root_cause": "Go 1.25 is out of upstream support (1.27 and 1.26 are current); govulncheck found GO-2026-6278 (gorilla/websocket, reachable), 3 chi advisories in imported packages, and x/crypto, x/net, x/sys advisories whose fixes require Go 1.26.",
+   "remediation": "go 1.26.0 / toolchain go1.26.11; chi v5.4.0; gorilla/websocket upstream fix commit; x/crypto v0.59.0; x/net v0.62.0.",
+   "regression_tests": [
+    "govulncheck v1.10.0: No vulnerabilities found"
+   ],
+   "commits": [
+    "f79e274",
+    "6f19e27"
+   ],
+   "evidence": "govulncheck clean",
+   "residual": "gorilla/websocket is pinned to an untagged upstream commit until a release exists."
+  },
+  {
+   "id": "N05",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Stale runtime base image",
+   "files": [
+    "Dockerfile"
+   ],
+   "root_cause": "distroless static-debian12 tag not rebuilt: old ca-certificates and tzdata; chi CVE-2026-114437.",
+   "remediation": "static-debian13:nonroot by digest; chi v5.4.0.",
+   "regression_tests": [
+    "trivy image --exit-code 1: 0 findings"
+   ],
+   "commits": [
+    "6f19e27"
+   ],
+   "evidence": "Trivy clean",
+   "residual": ""
+  },
+  {
+   "id": "N06",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "No ReadHeaderTimeout (slow-header DoS)",
+   "files": [
+    "internal/api/server.go"
+   ],
+   "root_cause": "http.Server without timeouts.",
+   "remediation": "ReadHeaderTimeout 10 s, IdleTimeout 120 s, 64 KiB headers.",
+   "regression_tests": [
+    "gosec G112 no longer reported"
+   ],
+   "commits": [
+    "4322e6d"
+   ],
+   "evidence": "gosec rerun",
+   "residual": ""
+  },
+  {
+   "id": "N07",
+   "severity": "P3",
+   "status": "FIXED",
+   "title": "Request path logged unescaped (log injection)",
+   "files": [
+    "internal/api/auth.go"
+   ],
+   "root_cause": "log.Printf with %s.",
+   "remediation": "%q.",
+   "regression_tests": [
+    "TestRequestLoggerOmitsQuery"
+   ],
+   "commits": [
+    "4322e6d"
+   ],
+   "evidence": "test passes",
+   "residual": ""
+  },
+  {
+   "id": "N08",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Malformed model tool arguments executed with empty input",
+   "files": [
+    "internal/agent/agent.go",
+    "internal/agent/responses.go",
+    "internal/agent/tools.go"
+   ],
+   "root_cause": "json.Unmarshal errors ignored.",
+   "remediation": "ArgsError returned to the model; tool not executed.",
+   "regression_tests": [
+    "TestMalformedToolArgumentsNotExecuted"
+   ],
+   "commits": [
+    "4322e6d"
+   ],
+   "evidence": "test passes",
+   "residual": ""
+  },
+  {
+   "id": "N09",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Binance kline parse failures became zero prices",
+   "files": [
+    "internal/adapter/binance/binance.go"
+   ],
+   "root_cause": "Errors ignored.",
+   "remediation": "parseKlines returns errors.",
+   "regression_tests": [
+    "TestParseKlinesRejectsBadFields"
+   ],
+   "commits": [
+    "4322e6d"
+   ],
+   "evidence": "test passes",
+   "residual": ""
+  },
+  {
+   "id": "N10",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Audit chain silently restarted when its head could not be read",
+   "files": [
+    "internal/security/audit.go"
+   ],
+   "root_cause": "QueryRow error ignored.",
+   "remediation": "Log refuses to write.",
+   "regression_tests": [],
+   "commits": [
+    "4322e6d"
+   ],
+   "evidence": "code review; no regression test (requires a corrupt audit table)",
+   "residual": ""
+  },
+  {
+   "id": "N11",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Fabricated market data in the dashboard",
+   "files": [
+    "web/src/components/*"
+   ],
+   "root_cause": "Random fallback candles labeled DEMO; 15 unused components with invented trades and P&L; Markets badge LIVE for synthetic quotes.",
+   "remediation": "Removed; honest unavailable state; provenance labels.",
+   "regression_tests": [
+    "scripts/ui_check.py"
+   ],
+   "commits": [
+    "a83245f",
+    "80c2040"
+   ],
+   "evidence": "ui_check PASS",
+   "residual": ""
+  },
+  {
+   "id": "N12",
+   "severity": "P1 (third parties)",
+   "status": "OPEN (see R07)",
+   "title": "Third-party credentials committed in imported strategies",
+   "files": [
+    "strategy-library/pine/strategy/theonetrade_pynecore-strategies/super_8_30m_btc_zFPZofwt.pine",
+    "strategy-library/python/backtrader/EHubert_PythonBacktesting/PullAndPlot.py"
+   ],
+   "root_cause": "Upstream authors committed an Alpha Vantage key and four webhook signal tokens; the library import copied them.",
+   "remediation": "Redacted in the working tree.",
+   "regression_tests": [
+    "gitleaks dir: no leaks found"
+   ],
+   "commits": [
+    "c49cea5"
+   ],
+   "evidence": "gitleaks",
+   "residual": "Values remain in git history (commits 9a081be0, 8e86e478). Purging needs a history rewrite (owner decision); the upstream authors should be told."
+  },
+  {
+   "id": "N13",
+   "severity": "P2",
+   "status": "FIXED (see R06)",
+   "title": "Strategy library provenance hashes did not match 244 files",
+   "files": [
+    "strategy-library/_manifest.json",
+    "strategy-library/INTEGRITY.json"
+   ],
+   "root_cause": "The importer hashed line-ending-normalized content (235) or used an unidentified normalization (9) while storing the original bytes.",
+   "remediation": "Every file compared with upstream at its recorded commit: 4,403 of 4,405 identical; manifest kept unchanged; evidence in INTEGRITY.json.",
+   "regression_tests": [
+    "internal/research/library_guard_test.go:TestStrategyLibraryIsNeverExecuted"
+   ],
+   "commits": [
+    "1fd7600"
+   ],
+   "evidence": "upstream byte comparison of all 4,405 entries",
+   "residual": ""
+  },
+  {
+   "id": "N14",
+   "severity": "P3",
+   "status": "FIXED",
+   "title": "WebSocket hook reconnected after unmount",
+   "files": [
+    "web/src/hooks/useWebSocket.ts"
+   ],
+   "root_cause": "onclose scheduled a reconnect unconditionally.",
+   "remediation": "disposed flag.",
+   "regression_tests": [],
+   "commits": [
+    "a83245f"
+   ],
+   "evidence": "code review and ui_check",
+   "residual": ""
+  },
+  {
+   "id": "N15",
+   "severity": "P3",
+   "status": "FIXED",
+   "title": "Dead code and deprecated API (staticcheck)",
+   "files": [
+    "internal/agent/tools.go",
+    "internal/api/auth.go",
+    "internal/memory/consolidation.go",
+    "internal/agent/context.go"
+   ],
+   "root_cause": "U1000, SA1019, SA1012.",
+   "remediation": "Removed or replaced.",
+   "regression_tests": [
+    "staticcheck v0.8.2 exit 0"
+   ],
+   "commits": [
+    "4322e6d",
+    "3217c93"
+   ],
+   "evidence": "staticcheck clean",
+   "residual": ""
+  },
+  {
+   "id": "R01",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Unclassified tools allowed by default",
+   "files": [
+    "internal/agent/scope.go",
+    "internal/agent/tools.go"
+   ],
+   "root_cause": "applyScope returned unknown tool names unchanged (treated as read-only) and Execute forwarded any unknown name to the MCP bridge.",
+   "remediation": "Capability-based authorization: every built-in tool has one capability; external tools only by exact bridge registration; anything else denied and never forwarded; experiments are offered and may call only permitted tools; external tools need experiments.allowed_external_tools.",
+   "regression_tests": [
+    "internal/agent/capability_test.go:TestEveryDefinedToolIsClassified",
+    "TestUnclassifiedAndExternalToolsFailClosed"
+   ],
+   "commits": [
+    "4c81212"
+   ],
+   "evidence": "tests pass under -race",
+   "residual": ""
+  },
+  {
+   "id": "R02",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "risk_check and the execution gateway used different risk inputs",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/agent/tools.go",
+    "internal/risk/engine.go",
+    "internal/ledger/venue.go",
+    "internal/adapter/simulation/simulation.go"
+   ],
+   "root_cause": "risk_check built its own portfolio state without daily PnL; the gateway had its own evaluation.",
+   "remediation": "Gateway.evaluate is the single evaluation; Place runs it under the lock and fills at its quote; Preview runs it without submitting; risk_check uses Preview and labels results preliminary. Added aggregate per-symbol position limit and fee-inclusive cash check; idempotent retries replay before evaluation.",
+   "regression_tests": [
+    "internal/agent/riskcheck_test.go:TestRiskCheckMatchesExecution",
+    "internal/execution/remediation_test.go:TestPreviewAndPlaceAgree",
+    "TestFeeCountedAgainstCash",
+    "TestPreviewRejectsNonFiniteAndUnsupported",
+    "internal/ledger/ledger_test.go:TestGatewayIdempotentRetryAndConflict"
+   ],
+   "commits": [
+    "fad4d8b"
+   ],
+   "evidence": "TestRiskCheckMatchesExecution fails on d3a1d69 (risk_check allowed:true, execution rejected) and passes after",
+   "residual": "A preview is never a guarantee: state and quotes can change before place_order."
+  },
+  {
+   "id": "R03",
+   "severity": "P1",
+   "status": "FIXED (application-enforced; not a billing guarantee)",
+   "title": "Inference paths without a budget",
+   "files": [
+    "internal/agent/metered.go",
+    "internal/budget/budget.go",
+    "internal/budget/daily.go",
+    "cmd/atum/main.go",
+    "internal/config/config.go"
+   ],
+   "root_cause": "Dashboard chat requests were unmetered (the meter came only from experiment contexts).",
+   "remediation": "Every provider request reserves its bound in all applicable budgets at once: experiment (when present) and a durable global daily budget (tokens, optional USD at configured prices); sub-agents also use their own daily budget; no meter means refusal; serve refuses to start without the global meter; cancelled requests charged in full; recovery charges outstanding reservations once.",
+   "regression_tests": [
+    "internal/agent/budget_test.go:TestNoUnmeteredProviderPath",
+    "TestGlobalMeterChargesChatAndExperiments",
+    "TestCancelledRequestChargedInFull",
+    "internal/budget/budget_test.go (4 tests: concurrency, USD cap, combined rollback, recovery and above-bound)"
+   ],
+   "commits": [
+    "982ce2b",
+    "b500600"
+   ],
+   "evidence": "tests pass under -race; 10 repetitions of concurrency tests",
+   "residual": "Limits are enforced by ATUM from request bounds and reported usage. Only a provider-side spend limit is an external billing guarantee. The TypeScript plugin runtime has its own unmetered LLM clients; it is not launched by ATUM and must stay disabled."
+  },
+  {
+   "id": "R04",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Lifecycle fencing limited to experiment database writes",
+   "files": [
+    "internal/experiment/experiment.go",
+    "internal/experiment/meter.go",
+    "internal/agent/scope.go",
+    "internal/execution/gateway.go"
+   ],
+   "root_cause": "A worker that ignored cancellation could still call place_order; settlement could release a reservation that was no longer held.",
+   "remediation": "Every experiment order re-checks the run generation and status in the database before execution; settlement refuses to release an unheld reservation; order retries replay the original fill (also after restart); conflicting reuse rejected.",
+   "regression_tests": [
+    "internal/agent/capability_test.go:TestStaleRunCannotTrade",
+    "internal/experiment/remediation_test.go:TestAuthorizeRunFencesOrders",
+    "TestNoDoubleChargeOrNegativeReservation",
+    "TestRapidLifecycleTransitions",
+    "scripts/soak-offline.sh (restart semantics)"
+   ],
+   "commits": [
+    "4c81212",
+    "fad4d8b"
+   ],
+   "evidence": "tests pass; repeated 10x under -race",
+   "residual": "Experiments cannot be deleted (no endpoint), so deletion races do not exist."
+  },
+  {
+   "id": "R05",
+   "severity": "P1",
+   "status": "PARTIAL (as far as possible without credentials)",
+   "title": "External MCP safety",
+   "files": [
+    "internal/mcp/client.go",
+    "internal/api/server.go",
+    "internal/config/config.go",
+    "docs/MCP-INTEGRATION.md"
+   ],
+   "root_cause": "Read-only behaviour of an external server cannot be established from names or annotations.",
+   "remediation": "Servers connect only with attest_read_only (operator statement of provider-side read-only credentials) and an allowlist; per-call audit records; experiment approval per exact tool; minimal environment, cancellation, argument and concurrency limits kept.",
+   "regression_tests": [
+    "internal/api/mcpgate_test.go:TestMCPServerRequiresAttestationAndAllowlist",
+    "internal/mcp/client_test.go:TestExternalCallsAudited"
+   ],
+   "commits": [
+    "bbe5ecf"
+   ],
+   "evidence": "tests pass",
+   "residual": "The attestation is the operator's statement; ATUM cannot verify it."
+  },
+  {
+   "id": "R06",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Strategy library integrity",
+   "files": [
+    "strategy-library/INTEGRITY.json",
+    "strategy-library/README.md"
+   ],
+   "root_cause": "See N13.",
+   "remediation": "Upstream comparison of all files; quarantine of 4 files; separate counts (collected 4,405, verified 4,403, compatible 0, executable 0, validated 0).",
+   "regression_tests": [
+    "internal/research/library_guard_test.go:TestStrategyLibraryIsNeverExecuted"
+   ],
+   "commits": [
+    "1fd7600"
+   ],
+   "evidence": "upstream byte comparison",
+   "residual": ""
+  },
+  {
+   "id": "R07",
+   "severity": "P1 (third parties)",
+   "status": "OPEN (owner authorization required)",
+   "title": "Third-party credentials in git history",
+   "files": [
+    "git history: 9a081be0, 8e86e478"
+   ],
+   "root_cause": "Imported strategy files contained an Alpha Vantage key and four webhook signal tokens.",
+   "remediation": "Working tree clean (gitleaks dir: no leaks). History cleanup and revocation plan documented in SECURITY-AUDIT.md section 7; credentials never tested, used or transmitted.",
+   "regression_tests": [
+    "gitleaks v8.28.0 dir and git"
+   ],
+   "commits": [
+    "c49cea5"
+   ],
+   "evidence": "gitleaks git: same 6 findings (5 third-party, 1 dummy test token)",
+   "residual": "Needs owner authorization for a history rewrite and notification of the upstream authors."
+  },
+  {
+   "id": "N16",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Sharpe ratio per bar, unannualized; no multiple-testing control; no walk-forward",
+   "files": [
+    "internal/research/evaluate.go",
+    "internal/research/science.go"
+   ],
+   "root_cause": "Evaluation compared raw per-bar Sharpe and picked the best validation return without correcting for the number of trials.",
+   "remediation": "Annualized metrics, Holm-Bonferroni selection, anchored and rolling walk-forward, cost sensitivity, manifest.",
+   "regression_tests": [
+    "internal/research/science_test.go (5 tests)"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "tests pass",
+   "residual": ""
+  },
+  {
+   "id": "N17",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Floating-point noise produced absurd significance",
+   "files": [
+    "internal/research/science.go"
+   ],
+   "root_cause": "A riskless equity curve had a standard deviation around 1e-15, giving t around 4e13.",
+   "remediation": "Variance below numerical precision yields no test statistic.",
+   "regression_tests": [
+    "TestAnnualization"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "test found the defect",
+   "residual": ""
+  },
+  {
+   "id": "N18",
+   "severity": "P1",
+   "status": "FIXED",
+   "title": "Strategies could read future bars through slice capacity",
+   "files": [
+    "internal/backtest/engine.go"
+   ],
+   "root_cause": "The engine passed candles[:i+1], whose capacity exposes later bars.",
+   "remediation": "candles[:i+1:i+1]; CheckCausality detects strategies whose signals depend on the future.",
+   "regression_tests": [
+    "internal/research/science_test.go:TestLookAheadDetectedAndBlocked"
+   ],
+   "commits": [
+    "83f57e9"
+   ],
+   "evidence": "the cheating strategy traded with the old slice expression and does not now",
+   "residual": ""
+  },
+  {
+   "id": "N19",
+   "severity": "P2",
+   "status": "FIXED",
+   "title": "Retries of filled orders were re-evaluated against their own fill",
+   "files": [
+    "internal/execution/gateway.go",
+    "internal/ledger/store.go",
+    "internal/ledger/venue.go"
+   ],
+   "root_cause": "Found by an existing test after R02 added aggregate exposure.",
+   "remediation": "Replay before evaluation via OrderLookup.",
+   "regression_tests": [
+    "TestGatewayIdempotentRetryAndConflict",
+    "TestVenueIsolationAndGateway"
+   ],
+   "commits": [
+    "fad4d8b"
+   ],
+   "evidence": "tests pass",
+   "residual": ""
+  },
+  {
+   "id": "N20",
+   "severity": "P3",
+   "status": "FIXED",
+   "title": "CI job count misreported",
+   "files": [
+    "docs/FULL-REPOSITORY-AUDIT.md"
+   ],
+   "root_cause": "The PR showed 6 checks: 5 GitHub Actions jobs (go, go-security, arm64-build, bun, docker) and the external GitGuardian app; the previous report called them six CI jobs.",
+   "remediation": "Corrected in the reports.",
+   "regression_tests": [],
+   "commits": [],
+   "evidence": "gh api jobs and check-runs for run 46196680350",
+   "residual": ""
+  }
+ ]
+}

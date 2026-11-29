@@ -3,6 +3,8 @@ package backtest
 import (
 	"fmt"
 	"time"
+
+	"github.com/Lord1Egypt/atum/internal/adapter"
 )
 
 const (
@@ -156,6 +158,50 @@ func (p *Portfolio) Tick(currentPrice float64, at time.Time) []TradeRecord {
 	}
 
 	return closed
+}
+
+// TickBar checks stops and targets against a full OHLC bar. A level gapped
+// through at the open fills at the open. When a bar reaches both the stop and
+// the target, the order of touches is unknown, so the stop is assumed first.
+func (p *Portfolio) TickBar(bar adapter.Candle) []TradeRecord {
+	var closed []TradeRecord
+	for i := len(p.Positions) - 1; i >= 0; i-- {
+		pos := p.Positions[i]
+		price, hit := barExit(pos, bar)
+		if hit {
+			p.ClosePosition(i, price, bar.Timestamp)
+			closed = append(closed, p.Trades[len(p.Trades)-1])
+		}
+	}
+	return closed
+}
+
+func barExit(pos SimPosition, bar adapter.Candle) (float64, bool) {
+	sl, tp := pos.StopLoss, pos.TakeProfit
+	if pos.Side == SideLong {
+		switch {
+		case sl > 0 && bar.Open <= sl:
+			return bar.Open, true
+		case tp > 0 && bar.Open >= tp:
+			return bar.Open, true
+		case sl > 0 && bar.Low <= sl:
+			return sl, true
+		case tp > 0 && bar.High >= tp:
+			return tp, true
+		}
+		return 0, false
+	}
+	switch {
+	case sl > 0 && bar.Open >= sl:
+		return bar.Open, true
+	case tp > 0 && bar.Open <= tp:
+		return bar.Open, true
+	case sl > 0 && bar.High >= sl:
+		return sl, true
+	case tp > 0 && bar.Low <= tp:
+		return tp, true
+	}
+	return 0, false
 }
 
 // Equity returns the total portfolio value: cash plus marked-to-market positions.

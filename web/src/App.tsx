@@ -4,19 +4,14 @@ import Sidebar from './components/Sidebar'
 import ChatPanel from './components/ChatPanel'
 import PositionsTable from './components/PositionsTable'
 import PortfolioSummary from './components/PortfolioSummary'
-import TradingViewChart from './components/TradingViewChart'
+import PriceChart from './components/PriceChart'
 import MarketOverview from './components/MarketOverview'
 import AgentInsights from './components/AgentInsights'
 import RecentTrades from './components/RecentTrades'
 import TradeToast from './components/TradeToast'
 import StatusBar from './components/StatusBar'
 import SettingsPanel from './components/SettingsPanel'
-import PerformanceChart from './components/PerformanceChart'
-import RiskAnalysis from './components/RiskAnalysis'
-import AssetAllocation from './components/AssetAllocation'
-import MonthlyReturns from './components/MonthlyReturns'
-import TopMovers from './components/TopMovers'
-import DrawdownChart from './components/DrawdownChart'
+import ExperimentsPanel from './components/ExperimentsPanel'
 
 export default function App() {
   const [tab, setTab] = useState('dashboard')
@@ -40,6 +35,7 @@ export default function App() {
               <PositionsTable />
             </div>
           )}
+          {tab === 'experiments' && <ExperimentsPanel />}
           {tab === 'analytics' && <AnalyticsView />}
           {tab === 'strategies' && <StrategiesPlaceholder />}
           {tab === 'settings' && <SettingsPanel />}
@@ -58,9 +54,9 @@ function DashboardView() {
         {/* Portfolio stats */}
         <PortfolioSummary />
 
-        {/* TradingView chart */}
+        {/* Local chart: real candles only, labeled with provenance */}
         <div className="flex-1 min-h-0">
-          <TradingViewChart />
+          <PriceChart />
         </div>
 
         {/* Bottom row: Market + Trades */}
@@ -86,25 +82,18 @@ function DashboardView() {
   )
 }
 
+// The analytics widgets below render illustrative generated series, not the
+// fictional ledger, so they stay hidden until they are wired to real data.
 function AnalyticsView() {
   return (
-    <div
-      className="grid gap-3 w-full min-h-0"
-      style={{
-        gridTemplateColumns: '1fr 1fr',
-        gridTemplateRows: 'minmax(280px, 1fr) minmax(220px, auto) minmax(180px, auto)',
-        height: 'calc(100vh - 100px)',
-      }}
-    >
-      <PerformanceChart />
-      <RiskAnalysis />
-      <div className="col-span-2 grid gap-3 min-h-0" style={{ gridTemplateColumns: '1fr 1.2fr 1fr' }}>
-        <AssetAllocation />
-        <MonthlyReturns />
-        <TopMovers />
-      </div>
-      <div className="col-span-2 min-h-0">
-        <DrawdownChart />
+    <div className="flex items-center justify-center" style={{ height: 'calc(100vh - 120px)' }}>
+      <div className="card text-center p-12 max-w-[520px]">
+        <h2 className="text-lg font-bold text-[var(--text-1)] mb-2">Analytics not connected yet</h2>
+        <p className="text-[13px] text-[var(--text-3)] leading-relaxed">
+          Performance, drawdown, allocation and monthly returns will be computed from the fictional ledger.
+          Until then this view shows nothing rather than sample numbers. Experiment activity is under Experiments,
+          and open fictional positions are under Trades.
+        </p>
       </div>
     </div>
   )

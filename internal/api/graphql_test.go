@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -263,9 +264,13 @@ func TestGraphQL_RegisterAtumSchema(t *testing.T) {
 		t.Fatalf("health query failed: %v", resp.Errors)
 	}
 
-	resp = h.Execute(GraphQLRequest{Query: `{ price(symbol: "BTC") }`})
-	if len(resp.Errors) > 0 {
-		t.Fatalf("price query failed: %v", resp.Errors)
+	// Resolvers not backed by virtual state must report unsupported instead
+	// of returning fabricated balances, prices or fills (G0-08).
+	for _, q := range []string{`{ price(symbol: "BTC") }`, `{ portfolio }`, `{ positions }`, `mutation { placeOrder(symbol: "BTC") }`} {
+		resp = h.Execute(GraphQLRequest{Query: q})
+		if len(resp.Errors) == 0 || !strings.Contains(resp.Errors[0].Message, "unsupported") {
+			t.Fatalf("%s: expected unsupported error, got %+v", q, resp)
+		}
 	}
 }
 

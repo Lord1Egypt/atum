@@ -8,20 +8,20 @@ import (
 
 // CandidateRule represents a rule extracted from episodic memory patterns.
 type CandidateRule struct {
-	Condition    string  // e.g., "RSI oversold on BTC/USDT"
-	Action       string  // e.g., "BUY tends to win"
-	Confidence   float64 // 0.0 to 1.0
-	SourceCount  int     // number of episodes that contributed
-	Category     string  // rule category for storage
-	WinRate      float64 // observed win rate for this pattern
-	AvgPnL       float64 // average PnL across matching episodes
+	Condition   string  // e.g., "RSI oversold on BTC/USDT"
+	Action      string  // e.g., "BUY tends to win"
+	Confidence  float64 // 0.0 to 1.0
+	SourceCount int     // number of episodes that contributed
+	Category    string  // rule category for storage
+	WinRate     float64 // observed win rate for this pattern
+	AvgPnL      float64 // average PnL across matching episodes
 }
 
 // Consolidator scans episodic memories and extracts semantic rules.
 type Consolidator struct {
-	store        *Store
-	minEpisodes  int     // minimum episodes to form a rule
-	minWinRate   float64 // minimum win rate to generate a rule
+	store       *Store
+	minEpisodes int     // minimum episodes to form a rule
+	minWinRate  float64 // minimum win rate to generate a rule
 }
 
 // NewConsolidator creates a Consolidator with sensible defaults.
@@ -43,12 +43,6 @@ func (c *Consolidator) WithMinEpisodes(n int) *Consolidator {
 func (c *Consolidator) WithMinWinRate(rate float64) *Consolidator {
 	c.minWinRate = rate
 	return c
-}
-
-// episodeGroup is an internal grouping of episodes by a key.
-type episodeGroup struct {
-	key      string
-	episodes []Episode
 }
 
 // Run scans recent episodes, groups them by patterns, extracts candidate rules,

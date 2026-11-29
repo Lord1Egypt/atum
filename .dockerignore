@@ -1,0 +1,20 @@
+# Keep the build context small and free of secrets and local state.
+.git
+.github
+.gitea
+.env
+.env.*
+!.env.example
+data/
+**/*.db
+**/*.db-*
+**/*.enc
+**/node_modules
+**/dist
+bin/atum
+bin/atum-*
+strategy-library/
+docs/
+tests/
+**/*_test.go
+*.md

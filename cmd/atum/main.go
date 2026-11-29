@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -20,13 +24,17 @@ import (
 	"github.com/Lord1Egypt/atum/internal/alert"
 	"github.com/Lord1Egypt/atum/internal/bot"
 	"github.com/Lord1Egypt/atum/internal/adapter/bybit"
-	"github.com/Lord1Egypt/atum/internal/agent"
 	"github.com/Lord1Egypt/atum/internal/api"
 	"github.com/Lord1Egypt/atum/internal/backtest"
+	"github.com/Lord1Egypt/atum/internal/budget"
 	"github.com/Lord1Egypt/atum/internal/config"
 	"github.com/Lord1Egypt/atum/internal/database"
 	"github.com/Lord1Egypt/atum/internal/engine"
+	"github.com/Lord1Egypt/atum/internal/execution"
+	"github.com/Lord1Egypt/atum/internal/experiment"
+	"github.com/Lord1Egypt/atum/internal/ledger"
 	"github.com/Lord1Egypt/atum/internal/memory"
+	"github.com/Lord1Egypt/atum/internal/provider"
 	"github.com/Lord1Egypt/atum/internal/risk"
 	"github.com/Lord1Egypt/atum/internal/security"
 	"github.com/Lord1Egypt/atum/internal/streaming"
@@ -85,6 +93,16 @@ func main() {
 		fmt.Printf("Atum %s\n", internal.Version)
 	case "serve":
 		err = serve()
+	case "healthcheck":
+		err = healthcheck()
+	case "doctor":
+		err = doctor()
+	case "evaluate":
+		err = evaluateCmd(os.Args[2:])
+	case "auth-token":
+		err = printAuthToken()
+	case "backup":
+		err = backupDatabase(os.Args[2:])
 	case "init":
 		err = initSetup()
 	case "config":
@@ -125,6 +143,11 @@ Usage: atum <command> [options]
 
 Core:
   serve                  Start the Atum server
+  healthcheck            Exit 0 if the local server is healthy (container probe)
+  doctor                 Check configuration, storage, ledger, quotes, model and MCP setup
+  evaluate --csv F ...   Compare strategies on train/validation/held-out windows
+  auth-token             Print the API bearer token
+  backup <file>          Write a consistent SQLite snapshot (safe while serving)
   init                   Interactive setup wizard (configure everything)
   version                Show version
   status                 Show system status
@@ -179,11 +202,21 @@ func serve() error {
 		fmt.Printf("Warning: Could not load config from %s, using defaults\n", configPath)
 		cfg, _ = config.Load("")
 	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return fmt.Errorf("environment: %w", err)
+	}
 
 	dataDir := filepath.Dir(cfg.Database.Path)
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
+
+	token, tokenSource, err := security.LoadOrCreateAuthToken(dataDir)
+	if err != nil {
+		return fmt.Errorf("api auth token: %w", err)
+	}
+	cfg.Server.AuthToken = token
+	fmt.Printf("API auth: bearer token from %s\n", tokenSource)
 
 	db, err := database.Open(cfg.Database.Path)
 	if err != nil {
@@ -223,6 +256,18 @@ func serve() error {
 		}
 	}
 
+	var ledgerStore *ledger.Store
+	if cfg.Virtual.Enabled {
+		venues, store, err := openVirtualVenues(db, cfg.Virtual, adapters)
+		if err != nil {
+			return fmt.Errorf("virtual accounts: %w", err)
+		}
+		for _, v := range venues {
+			adapters[v.Name()] = v
+		}
+		ledgerStore = store
+	}
+
 	// Initialize risk engine
 	riskEngine := risk.NewEngine(risk.RiskLimits{
 		MaxPositionSizePct:  cfg.Risk.MaxRiskPerTrade * 5, // 10% default
@@ -236,11 +281,37 @@ func serve() error {
 	// Initialize sub-agent system
 	subBus := subagent.NewEventBus()
 	agentMgr := subagent.NewAgentManager(subBus)
-	ctxBuilder := agent.NewContextBuilder(cfg, adapters, riskEngine, memStore)
 
-	// Resolve the default API key for sub-agent LLM calls
-	defaultAPIKey := cfg.Agent.Model.ResolveAPIKey()
 	defaultModel := cfg.Agent.Model.Primary
+
+	// Every model request (dashboard chat, experiments, sub-agents) is
+	// charged to the global daily budget; serve refuses to start without it.
+	globalTokens := cfg.Agent.GlobalMaxTokensPerDay
+	if globalTokens == 0 {
+		globalTokens = defaultGlobalTokensPerDay
+	}
+	if globalTokens < 0 {
+		return fmt.Errorf("agent.global_max_tokens_per_day must be positive (or 0 for the default of %d)", defaultGlobalTokensPerDay)
+	}
+	globalMeter, err := budget.NewDailyMeter(db, "global", int64(globalTokens), cfg.Agent.GlobalMaxCostUSDPerDay)
+	if err != nil {
+		return fmt.Errorf("global model budget: %w", err)
+	}
+
+	// Sub-agent requests are also charged to their own daily budget; without
+	// it sub-agents run without inference.
+	var subMeter *budget.DailyMeter
+	if n := cfg.Agent.SubAgentMaxTokensPerDay; n >= 0 {
+		if n == 0 {
+			n = defaultSubAgentTokensPerDay
+		}
+		m, err := budget.NewDailyMeter(db, "sub-agents", int64(n), 0)
+		if err != nil {
+			fmt.Printf("Sub-agent budget unavailable, sub-agent inference disabled: %v\n", err)
+		} else {
+			subMeter = m
+		}
+	}
 
 	// Load strategies from directory or use built-in defaults
 	var strategies []subagent.Strategy
@@ -274,7 +345,7 @@ func serve() error {
 		// Build an LLMCaller (may have empty model, sub-agents handle nil callers gracefully)
 		var caller *subagent.LLMCaller
 		if modelStr != "" {
-			caller = subagent.NewLLMCaller(modelStr, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+			caller = newSubAgentCaller(cfg, modelStr, subMeter, globalMeter)
 		}
 
 		scanInterval := time.Duration(entry.ScanInterval) * time.Second
@@ -293,10 +364,10 @@ func serve() error {
 
 			var expertCaller, synthesisCaller *subagent.LLMCaller
 			if expertModel != "" {
-				expertCaller = subagent.NewLLMCaller(expertModel, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+				expertCaller = newSubAgentCaller(cfg, expertModel, subMeter, globalMeter)
 			}
 			if synthesisModel != "" {
-				synthesisCaller = subagent.NewLLMCaller(synthesisModel, defaultAPIKey, cfg.Agent.Model.MaxTokens)
+				synthesisCaller = newSubAgentCaller(cfg, synthesisModel, subMeter, globalMeter)
 			}
 
 			ma := subagent.NewMarketAnalyst(subagent.MarketAnalystConfig{
@@ -356,7 +427,44 @@ func serve() error {
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := api.NewServer(cfg, bus, memStore, auditLog, adapters, riskEngine, db)
+	srv.Agent().SetGlobalMeter(globalMeter)
 	srv.SetAgentManager(agentMgr)
+	if ledgerStore != nil {
+		srv.SetLedger(ledgerStore)
+	}
+
+	expMgr, err := experiment.NewManager(db, srv.Agent(), func(name string) bool {
+		adp, ok := adapters[name]
+		return ok && execution.IsVirtual(adp)
+	}, cfg.Experiments.MaxRunning)
+	if err != nil {
+		return fmt.Errorf("experiments: %w", err)
+	}
+	expMgr.SetPriceFunc(func(ctx context.Context, venue, symbol string) (float64, error) {
+		adp, ok := adapters[venue]
+		if !ok {
+			return 0, fmt.Errorf("unknown venue %s", venue)
+		}
+		p, err := adp.GetPrice(ctx, symbol)
+		if err != nil {
+			return 0, err
+		}
+		return p.Last, nil
+	})
+	expMgr.SetExternalTools(cfg.Experiments.AllowedExternalTools)
+	expMgr.SetPricing(func() (float64, float64, bool) {
+		id, _, _ := strings.Cut(cfg.Agent.Model.Primary, "/")
+		if id == "mock" {
+			return 0, 0, true // scripted agent: no inference, no cost
+		}
+		prov, err := provider.Resolve(cfg.Providers, id)
+		if err != nil {
+			return 0, 0, false
+		}
+		return prov.Prices()
+	})
+	srv.SetExperimentManager(expMgr)
+	defer expMgr.Shutdown()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -452,7 +560,7 @@ func serve() error {
 					// Extract the primary insight text from the event
 					insight := extractInsight(ev)
 					if insight != "" {
-						ctxBuilder.SetSubAgentInsight(eventType, insight)
+						srv.Agent().SetSubAgentInsight(eventType, insight)
 					}
 				}
 			}
@@ -465,7 +573,6 @@ func serve() error {
 		fmt.Printf("Sub-agents: %d registered\n", len(statuses))
 	}
 
-	_ = ctxBuilder // ctxBuilder will be used by chat engine in future
 
 	fmt.Printf("Atum %s starting...\n", internal.Version)
 	fmt.Printf("API server: http://%s\n", addr)
@@ -507,6 +614,220 @@ func serve() error {
 	return nil
 }
 
+// newSubAgentCaller resolves a "provider/model" string through the provider
+// registry. It returns nil (the sub-agent runs without an LLM) when the
+// provider is the scripted mock or cannot be resolved; the reason is printed.
+func newSubAgentCaller(cfg *config.Config, modelStr string, sub, global *budget.DailyMeter) *subagent.LLMCaller {
+	id, model, _ := strings.Cut(modelStr, "/")
+	if id == "mock" || sub == nil || global == nil {
+		return nil
+	}
+	prov, err := provider.Resolve(cfg.Providers, id)
+	if err != nil {
+		fmt.Printf("Sub-agent model %s unavailable: %v\n", modelStr, err)
+		return nil
+	}
+	c := subagent.NewLLMCallerFromProvider(prov, model, cfg.Agent.Model.MaxTokens)
+	in, out, known := prov.Prices()
+	c.Meter = budget.All(sub, global.Priced(budget.Prices{Input: in, Output: out}, known))
+	return c
+}
+
+// defaultGlobalTokensPerDay bounds all model inference per UTC day when the
+// config leaves agent.global_max_tokens_per_day at 0.
+const defaultGlobalTokensPerDay = 1_000_000
+
+// defaultSubAgentTokensPerDay bounds sub-agent inference when the config
+// leaves sub_agent_max_tokens_per_day at 0.
+const defaultSubAgentTokensPerDay = 100_000
+
+// healthcheck exits non-zero unless the local server reports healthy. It
+// exists for container health checks in images without curl.
+func healthcheck() error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/v1/system/health", cfg.Server.Port))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("health status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// printAuthToken prints the API token for the operator (for example via
+// "docker compose exec atum atum auth-token"). It is never logged by serve.
+func printAuthToken() error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	token, _, err := security.LoadOrCreateAuthToken(filepath.Dir(cfg.Database.Path))
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	return nil
+}
+
+// backupDatabase writes a transactionally consistent copy of the database
+// with VACUUM INTO, which is safe while the server is running (copying the
+// live WAL database file is not). The copy is verified before returning.
+func backupDatabase(args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: atum backup <destination-file>")
+	}
+	dest := filepath.Clean(args[0])
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("%s already exists; refusing to overwrite", dest)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		cfg, _ = config.Load("")
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	src, err := database.Open(cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if _, err := src.Exec(`VACUUM INTO ?`, dest); err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	if err := os.Chmod(dest, 0o600); err != nil {
+		return err
+	}
+
+	copyDB, err := database.Open(dest)
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	defer copyDB.Close()
+	var check string
+	if err := copyDB.QueryRow(`PRAGMA integrity_check`).Scan(&check); err != nil || check != "ok" {
+		return fmt.Errorf("verify backup: integrity_check=%q err=%v", check, err)
+	}
+	store, err := ledger.NewStore(copyDB)
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	accounts, err := store.Accounts(context.Background())
+	if err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	}
+	for _, a := range accounts {
+		if err := store.Reconcile(context.Background(), a.ID); err != nil {
+			return fmt.Errorf("verify backup: account %s: %w", a.Name, err)
+		}
+	}
+	fmt.Printf("Backup written to %s (integrity ok, %d virtual accounts reconciled)\n", dest, len(accounts))
+	return nil
+}
+
+var accountNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// openVirtualVenues opens (or creates once) every configured fictional
+// account and binds each to the shared read-only quote source. Accounts come
+// from virtual.accounts, or from the single-account fields when that list is
+// empty. Initial balances apply only at creation.
+func openVirtualVenues(db *sql.DB, vc config.VirtualConfig, adapters map[string]adapter.TradingAdapter) ([]*ledger.Venue, *ledger.Store, error) {
+	accounts := vc.Accounts
+	if len(accounts) == 0 {
+		accounts = []config.VirtualAccount{{Name: vc.Account, QuoteAsset: vc.QuoteAsset, InitialBalance: vc.InitialBalance, FeeRate: vc.FeeRate}}
+	}
+	if len(accounts) > 50 {
+		return nil, nil, fmt.Errorf("at most 50 virtual accounts")
+	}
+	store, err := ledger.NewStore(db)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var quotes ledger.QuoteSource
+	source := vc.QuoteSource
+	if vc.QuoteSource == "synthetic" {
+		sc := vc.Synthetic
+		syn, err := ledger.NewSyntheticQuotes(sc.Seed, time.Duration(sc.IntervalSeconds)*time.Second, sc.SpreadBps, sc.Volatility, sc.Symbols)
+		if err != nil {
+			return nil, nil, err
+		}
+		quotes = syn
+		fmt.Printf("Quotes: SYNTHETIC deterministic random walk (seed %d) for %v; not market data\n", sc.Seed, syn.Symbols())
+	} else if vc.QuoteSource != "" {
+		src, ok := adapters[vc.QuoteSource]
+		if !ok {
+			return nil, nil, fmt.Errorf("virtual.quote_source %q is not a configured exchange", vc.QuoteSource)
+		}
+		quotes = src
+	} else {
+		source = "none (orders will be rejected until a quote source is configured)"
+	}
+
+	ctx := context.Background()
+	seen := map[string]bool{}
+	var venues []*ledger.Venue
+	for _, va := range accounts {
+		if !accountNameRE.MatchString(va.Name) {
+			return nil, nil, fmt.Errorf("virtual account name %q must match %s", va.Name, accountNameRE)
+		}
+		if _, clash := adapters[va.Name]; clash || seen[va.Name] {
+			return nil, nil, fmt.Errorf("virtual account name %q is duplicated or collides with an exchange", va.Name)
+		}
+		seen[va.Name] = true
+		if va.QuoteAsset == "" {
+			va.QuoteAsset = vc.QuoteAsset
+		}
+		if va.FeeRate == "" {
+			va.FeeRate = vc.FeeRate
+		}
+		if va.InitialBalance == "" {
+			va.InitialBalance = vc.InitialBalance
+		}
+		acct, err := store.AccountByName(ctx, va.Name)
+		if errors.Is(err, ledger.ErrAccountNotFound) {
+			initial, perr := ledger.ParseUnits(va.InitialBalance)
+			if perr != nil {
+				return nil, nil, fmt.Errorf("virtual account %s initial_balance: %w", va.Name, perr)
+			}
+			fee, perr := ledger.ParseUnits(va.FeeRate)
+			if perr != nil {
+				return nil, nil, fmt.Errorf("virtual account %s fee_rate: %w", va.Name, perr)
+			}
+			acct, err = store.CreateAccount(ctx, va.Name, va.QuoteAsset, initial, fee)
+			if err == nil {
+				fmt.Printf("Virtual account %q created with %s %s fictional capital\n", acct.Name, initial, acct.QuoteAsset)
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := store.Reconcile(ctx, acct.ID); err != nil {
+			return nil, nil, err
+		}
+		venue := ledger.NewVenue(store, acct, quotes)
+		venue.Connect(ctx)
+		venues = append(venues, venue)
+		fmt.Printf("Virtual venue: %s (fictional orders only), quotes: %s\n", acct.Name, source)
+	}
+	return venues, store, nil
+}
+
 // extractInsight pulls the most relevant text from a sub-agent event for
 // inclusion in the system prompt context.
 func extractInsight(ev subagent.Event) string {
@@ -533,7 +854,7 @@ func initSetup() error {
 	fmt.Println("  [1/7] Initializing system...")
 	fmt.Println("  ─────────────────────────────")
 
-	if err := os.MkdirAll("data", 0755); err != nil {
+	if err := os.MkdirAll("data", 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 	if err := os.MkdirAll("config", 0755); err != nil {
@@ -694,7 +1015,7 @@ func initSetup() error {
 	fmt.Println("  Popular choices:")
 	fmt.Println("    1. anthropic     Anthropic Claude (recommended)")
 	fmt.Println("    2. openai        OpenAI GPT")
-	fmt.Println("    3. openrouter    OpenRouter (multi-model access)")
+	fmt.Println("    3. opencode      OpenCode (OpenAI-compatible; enter the model ID of your plan)")
 	fmt.Println("    4. deepseek      DeepSeek")
 	fmt.Println("    5. google        Google Gemini")
 	fmt.Println("    6. ollama        Ollama (local, free)")
@@ -1570,9 +1891,8 @@ var providers = []providerInfo{
 	{name: "openai", label: "OpenAI (GPT)", envKey: "OPENAI_API_KEY", models: []string{
 		"openai/gpt-4o", "openai/gpt-4o-mini", "openai/o3-mini",
 	}},
-	{name: "openrouter", label: "OpenRouter (multi-model)", envKey: "OPENROUTER_API_KEY", models: []string{
-		"openrouter/anthropic/claude-sonnet-4-6", "openrouter/openai/gpt-4o", "openrouter/meta-llama/llama-4-scout",
-	}},
+	// Model IDs depend on the OpenCode plan; enter one verified in the OpenCode console.
+	{name: "opencode", label: "OpenCode (pay-as-you-go)", envKey: "OPENCODE_API_KEY"},
 	{name: "deepseek", label: "DeepSeek", envKey: "DEEPSEEK_API_KEY", models: []string{
 		"deepseek/deepseek-chat", "deepseek/deepseek-reasoner",
 	}},
@@ -1666,7 +1986,10 @@ func modelsSetup() error {
 	if !selected.isLocal {
 		existingKey := os.Getenv(selected.envKey)
 		if existingKey != "" {
-			masked := existingKey[:8] + "..." + existingKey[len(existingKey)-4:]
+			masked := "****"
+			if len(existingKey) > 12 {
+				masked = existingKey[:4] + "..." + existingKey[len(existingKey)-4:]
+			}
 			fmt.Printf("  Found %s in environment: %s\n", selected.envKey, masked)
 			if !promptYN("  Use this key?", true) {
 				existingKey = ""
@@ -1700,7 +2023,14 @@ func modelsSetup() error {
 	}
 	fmt.Println()
 
-	modelChoice := promptDefault("  Select model (number or full name)", "1")
+	defaultChoice := "1"
+	if len(selected.models) == 0 {
+		defaultChoice = ""
+	}
+	modelChoice := promptDefault("  Select model (number or full name)", defaultChoice)
+	if modelChoice == "" {
+		return fmt.Errorf("a model ID is required for %s", selected.label)
+	}
 	var modelStr string
 
 	for i, m := range selected.models {
@@ -2200,11 +2530,13 @@ func storeInVault(vaultPath, namespace string, fields map[string]string) error {
 }
 
 func httpPost(url, jsonPayload string) (bool, error) {
-	resp, err := http.Post(url, "application/json", bytes.NewBufferString(jsonPayload))
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(url, "application/json", bytes.NewBufferString(jsonPayload))
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode == 200, nil
 }
 
@@ -2255,7 +2587,7 @@ func handleBacktest(args []string) error {
 
 	// Open DB for candle cache
 	dataDir := filepath.Dir(cfg.Database.Path)
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 	db, err := database.Open(cfg.Database.Path)
@@ -2331,15 +2663,13 @@ func handleBacktest(args []string) error {
 		fmt.Printf("Strategy: custom rules from %s\n", *configFile)
 	} else {
 		strat = backtest.GetBuiltinStrategy(*strategyName)
+		if strat == nil {
+			return fmt.Errorf("unknown strategy %q (built-in: %s)", *strategyName, strings.Join(backtest.BuiltinStrategies, ", "))
+		}
 		fmt.Printf("Strategy: %s\n", *strategyName)
 	}
 
-	// Determine trade size based on capital and first candle price
-	tradeSize := 0.0
-	if len(candles) > 0 && candles[0].Close > 0 {
-		// Use 10% of capital per trade
-		tradeSize = (*capital * 0.10) / candles[0].Close
-	}
+	tradeSize := backtest.DefaultTradeSize(*capital, candles)
 
 	// Create Engine with EventBus and run backtest
 	bus := engine.NewEventBus()
@@ -2351,9 +2681,9 @@ func handleBacktest(args []string) error {
 		From:      from,
 		To:        to,
 		Capital:   *capital,
-		MakerFee:  0.001,
-		TakerFee:  0.001,
-		Slippage:  0.0005,
+		MakerFee:  backtest.DefaultMakerFee,
+		TakerFee:  backtest.DefaultTakerFee,
+		Slippage:  backtest.DefaultSlippage,
 		TradeSize: tradeSize,
 	}
 

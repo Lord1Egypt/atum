@@ -31,6 +31,18 @@ const (
 type PriceCallback func(price adapter.Price)
 
 // Adapter implements the TradingAdapter interface for Bybit.
+// restClient bounds every REST call; redirects are not followed so signed
+// requests are never replayed against another host.
+var restClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// maxRESTBody caps a REST response body.
+const maxRESTBody = 16 << 20
+
 type Adapter struct {
 	apiKey    string
 	apiSecret string
@@ -145,16 +157,29 @@ func (a *Adapter) GetPrice(ctx context.Context, symbol string) (*adapter.Price, 
 }
 
 func (a *Adapter) GetCandles(ctx context.Context, symbol, timeframe string, limit int) ([]adapter.Candle, error) {
-	sym := toBybitSymbol(symbol)
-	interval := mapTimeframe(timeframe)
-
-	params := url.Values{
+	return a.klines(ctx, url.Values{
 		"category": {"spot"},
-		"symbol":   {sym},
-		"interval": {interval},
+		"symbol":   {toBybitSymbol(symbol)},
+		"interval": {mapTimeframe(timeframe)},
 		"limit":    {strconv.Itoa(limit)},
-	}
+	})
+}
 
+// GetCandlesRange returns up to limit klines with open time in [start, end],
+// oldest first. Bybit returns the newest bars of the window, so callers
+// should request windows of at most limit bars.
+func (a *Adapter) GetCandlesRange(ctx context.Context, symbol, timeframe string, start, end time.Time, limit int) ([]adapter.Candle, error) {
+	return a.klines(ctx, url.Values{
+		"category": {"spot"},
+		"symbol":   {toBybitSymbol(symbol)},
+		"interval": {mapTimeframe(timeframe)},
+		"start":    {strconv.FormatInt(start.UnixMilli(), 10)},
+		"end":      {strconv.FormatInt(end.UnixMilli(), 10)},
+		"limit":    {strconv.Itoa(limit)},
+	})
+}
+
+func (a *Adapter) klines(ctx context.Context, params url.Values) ([]adapter.Candle, error) {
 	resp, err := a.publicGet(ctx, "/v5/market/kline", params)
 	if err != nil {
 		return nil, fmt.Errorf("get candles: %w", err)
@@ -628,13 +653,13 @@ func (a *Adapter) publicGet(ctx context.Context, path string, params url.Values)
 		return nil, err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -669,13 +694,13 @@ func (a *Adapter) signedGet(ctx context.Context, path string, params url.Values)
 	req.Header.Set("X-BAPI-TIMESTAMP", timestamp)
 	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -712,13 +737,13 @@ func (a *Adapter) signedPost(ctx context.Context, path string, bodyMap map[strin
 	req.Header.Set("X-BAPI-TIMESTAMP", timestamp)
 	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}

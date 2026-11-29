@@ -113,8 +113,15 @@ function runGoBinary(args) {
 
 // ─── Chat (Node.js REPL) ────────────────────────────────────────────
 
+// Bearer token for the ATUM API (see docs/DEPLOYMENT.md).
+function authHeaders() {
+  const token = process.env.ATUM_AUTH_TOKEN || "";
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function runChat(chatArgs) {
   const apiBase = process.env.ATUM_API || "http://127.0.0.1:9090";
+  const history = [];
 
   // Check if server is running
   try {
@@ -155,7 +162,7 @@ async function runChat(chatArgs) {
 
       if (input === "/portfolio") {
         try {
-          const resp = await fetch(`${apiBase}/api/v1/portfolio`);
+          const resp = await fetch(`${apiBase}/api/v1/portfolio`, { headers: authHeaders() });
           const data = await resp.json();
           console.log(JSON.stringify(data, null, 2));
         } catch {
@@ -166,13 +173,15 @@ async function runChat(chatArgs) {
       }
 
       try {
+        history.push({ role: "user", content: input });
         const resp = await fetch(`${apiBase}/api/v1/chat`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: input }),
+          headers: { "Content-Type": "application/json", ...authHeaders() },
+          body: JSON.stringify({ messages: history.slice(-20) }),
         });
         const data = await resp.json();
-        console.log(`\n\x1b[36m${data.response || JSON.stringify(data)}\x1b[0m\n`);
+        if (data.content) history.push({ role: "assistant", content: data.content });
+        console.log(`\n\x1b[36m${data.content || data.error || JSON.stringify(data)}\x1b[0m\n`);
       } catch {
         console.log("Error communicating with server.");
       }

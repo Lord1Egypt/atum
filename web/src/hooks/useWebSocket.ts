@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback, useState } from 'react'
+import { wsUrlWithTicket } from '../api/auth'
 
 type EventCallback = (data: Record<string, unknown>) => void
 
@@ -18,10 +19,28 @@ export function useWebSocket(): UseWebSocketReturn {
   const [lastEventTime, setLastEventTime] = useState<number | null>(null)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>()
   const reconnectDelay = useRef(1000)
+  // Set on unmount so a closing socket does not schedule a reconnect.
+  const disposed = useRef(false)
 
-  const connect = useCallback(() => {
+  const scheduleReconnect = useCallback((connect: () => void) => {
+    if (disposed.current) return
+    reconnectTimer.current = setTimeout(() => {
+      reconnectDelay.current = Math.min(reconnectDelay.current * 2, 30000)
+      connect()
+    }, reconnectDelay.current)
+  }, [])
+
+  const connect = useCallback(async () => {
     const wsBase = DEV_BASE || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
-    const wsUrl = `${wsBase.replace(/^http/, 'ws')}/ws`
+    let wsUrl: string
+    try {
+      wsUrl = await wsUrlWithTicket(`${wsBase.replace(/^http/, 'ws')}/ws`)
+    } catch {
+      setConnected(false)
+      scheduleReconnect(connect)
+      return
+    }
+    if (disposed.current) return
     const ws = new WebSocket(wsUrl)
 
     ws.onopen = () => {
@@ -49,20 +68,19 @@ export function useWebSocket(): UseWebSocketReturn {
 
     ws.onclose = () => {
       setConnected(false)
-      reconnectTimer.current = setTimeout(() => {
-        reconnectDelay.current = Math.min(reconnectDelay.current * 2, 30000)
-        connect()
-      }, reconnectDelay.current)
+      scheduleReconnect(connect)
     }
 
     ws.onerror = () => ws.close()
 
     wsRef.current = ws
-  }, [])
+  }, [scheduleReconnect])
 
   useEffect(() => {
+    disposed.current = false
     connect()
     return () => {
+      disposed.current = true
       clearTimeout(reconnectTimer.current)
       wsRef.current?.close()
     }

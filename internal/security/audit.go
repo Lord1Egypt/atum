@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -13,6 +14,7 @@ import (
 type AuditLog struct {
 	db       *sql.DB
 	lastHash string
+	initErr  error
 }
 
 // AuditEntry represents a single row in the audit_log table.
@@ -28,19 +30,27 @@ type AuditEntry struct {
 }
 
 // NewAuditLog creates an AuditLog that writes to db.  It reads the last
-// hash from the database so new entries are chained correctly.
+// hash from the database so new entries are chained correctly. If the last
+// hash cannot be read the chain would silently restart, so Log refuses to
+// write until the log is recreated.
 func NewAuditLog(db *sql.DB) *AuditLog {
 	al := &AuditLog{db: db}
 	var hash sql.NullString
-	db.QueryRow("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").Scan(&hash)
-	if hash.Valid {
+	err := db.QueryRow("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").Scan(&hash)
+	switch {
+	case err == nil || errors.Is(err, sql.ErrNoRows):
 		al.lastHash = hash.String
+	default:
+		al.initErr = fmt.Errorf("audit log: reading chain head: %w", err)
 	}
 	return al
 }
 
 // Log appends a new entry to the audit chain.
 func (al *AuditLog) Log(actor, action string, details map[string]any, reasoning string) error {
+	if al.initErr != nil {
+		return al.initErr
+	}
 	detailsJSON, _ := json.Marshal(details)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 

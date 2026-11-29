@@ -20,10 +20,10 @@ type ChatMessage struct {
 
 // ChatResponse is what we return to the frontend.
 type ChatResponse struct {
-	Content   string            `json:"content"`
-	Model     string            `json:"model"`
-	ToolsUsed []agent.ToolCall   `json:"tools_used,omitempty"`
-	Usage     *ChatUsage        `json:"usage,omitempty"`
+	Content   string           `json:"content"`
+	Model     string           `json:"model"`
+	ToolsUsed []agent.ToolCall `json:"tools_used,omitempty"`
+	Usage     *ChatUsage       `json:"usage,omitempty"`
 }
 
 type ChatUsage struct {
@@ -40,14 +40,39 @@ func NewLLMHandler(ag *agent.Agent) *LLMHandler {
 	return &LLMHandler{agent: ag}
 }
 
+// Chat request bounds: they cap the tokens one request can send to a paid
+// provider.
+const (
+	maxChatBodyBytes = 1 << 20
+	maxChatMessages  = 100
+	maxChatChars     = 200_000
+)
+
 func (h *LLMHandler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	var req ChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBodyBytes)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if len(req.Messages) == 0 {
-		http.Error(w, `{"error":"messages required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "messages required")
+		return
+	}
+
+	if len(req.Messages) > maxChatMessages {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d messages", maxChatMessages))
+		return
+	}
+	total := 0
+	for _, m := range req.Messages {
+		if m.Role != "user" && m.Role != "assistant" {
+			writeError(w, http.StatusBadRequest, "message role must be user or assistant")
+			return
+		}
+		total += len(m.Content)
+	}
+	if total > maxChatChars {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("messages exceed %d characters", maxChatChars))
 		return
 	}
 
@@ -60,7 +85,7 @@ func (h *LLMHandler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	// Run the agent (context injection + tool use loop)
 	resp, err := h.agent.Run(r.Context(), msgs)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadGateway)
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 

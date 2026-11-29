@@ -77,13 +77,15 @@ func (ps *PriceStreamer) pollOnce(ctx context.Context, adp adapter.TradingAdapte
 		if err != nil {
 			continue
 		}
-		ps.publishPrice(sym, price)
+		ps.publishPrice(adp.Name(), sym, price)
 	}
 }
 
 // publishPrice creates a price.update event and publishes it to the bus.
-func (ps *PriceStreamer) publishPrice(symbol string, price *adapter.Price) {
-	changePct := ps.calcChangePct(symbol, price.Last)
+func (ps *PriceStreamer) publishPrice(venue, symbol string, price *adapter.Price) {
+	adapter.Label(price, venue)
+	// History is keyed by venue and symbol so venues never mix.
+	changePct := ps.calcChangePct(venue+"|"+symbol, price.Last)
 
 	ev := engine.Event{
 		Type: "price.update",
@@ -94,6 +96,10 @@ func (ps *PriceStreamer) publishPrice(symbol string, price *adapter.Price) {
 			"ask":        price.Ask,
 			"volume_24h": price.Volume24h,
 			"change_pct": changePct,
+			"exchange":   venue,
+			"timestamp":  price.Timestamp,
+			"provenance": price.Provenance,
+			"source":     price.Source,
 		},
 	}
 	ps.config.Bus.Publish(ev)

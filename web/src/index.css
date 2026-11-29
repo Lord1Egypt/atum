@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+/* No external font CSS: the dashboard works offline and loads only same-origin resources (CSP). */
 
 :root {
   --bg-0: #09090b;
@@ -35,7 +35,7 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--bg-3); border-radius: 4px; }
 
-.mono { font-family: 'JetBrains Mono', monospace; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
 
 /* Cards */
 .card {
@@ -58,3 +58,15 @@ body {
 
 .fade-in { animation: fadeIn 0.35s ease-out both; }
 .pulse-dot { animation: pulse-dot 2s ease-in-out infinite; }
+
+.btn-sm {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(99, 102, 241, 0.12);
+  color: #a5b4fc;
+  cursor: pointer;
+}
+.btn-sm:hover { background: rgba(99, 102, 241, 0.2); }

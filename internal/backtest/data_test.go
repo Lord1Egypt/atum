@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,7 +18,8 @@ func setupTestDB(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS candle_cache (
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS candle_cache_v2 (
+		source TEXT NOT NULL,
 		symbol TEXT NOT NULL,
 		timeframe TEXT NOT NULL,
 		timestamp INTEGER NOT NULL,
@@ -26,7 +28,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 		low REAL NOT NULL,
 		close REAL NOT NULL,
 		volume REAL NOT NULL,
-		PRIMARY KEY (symbol, timeframe, timestamp)
+		PRIMARY KEY (source, symbol, timeframe, timestamp)
 	)`)
 	if err != nil {
 		t.Fatal(err)
@@ -47,18 +49,30 @@ func (m *mockCandleAdapter) GetCandles(_ context.Context, _, _ string, limit int
 	return m.candles[len(m.candles)-limit:], nil
 }
 
-func (m *mockCandleAdapter) Name() string                                                  { return "mock" }
-func (m *mockCandleAdapter) Capabilities() adapter.AdapterCaps                              { return adapter.AdapterCaps{} }
-func (m *mockCandleAdapter) GetPrice(_ context.Context, _ string) (*adapter.Price, error)   { return nil, nil }
-func (m *mockCandleAdapter) GetOrderBook(_ context.Context, _ string, _ int) (*adapter.OrderBook, error) { return nil, nil }
-func (m *mockCandleAdapter) PlaceOrder(_ context.Context, _ adapter.Order) (*adapter.Order, error) { return nil, nil }
-func (m *mockCandleAdapter) CancelOrder(_ context.Context, _ string) error                 { return nil }
-func (m *mockCandleAdapter) GetOpenOrders(_ context.Context) ([]adapter.Order, error)      { return nil, nil }
-func (m *mockCandleAdapter) GetBalances(_ context.Context) ([]adapter.Balance, error)      { return nil, nil }
-func (m *mockCandleAdapter) GetPositions(_ context.Context) ([]adapter.Position, error)    { return nil, nil }
-func (m *mockCandleAdapter) Connect(_ context.Context) error                               { return nil }
-func (m *mockCandleAdapter) Disconnect() error                                             { return nil }
-func (m *mockCandleAdapter) IsConnected() bool                                             { return false }
+func (m *mockCandleAdapter) Name() string                      { return "mock" }
+func (m *mockCandleAdapter) Capabilities() adapter.AdapterCaps { return adapter.AdapterCaps{} }
+func (m *mockCandleAdapter) GetPrice(_ context.Context, _ string) (*adapter.Price, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) GetOrderBook(_ context.Context, _ string, _ int) (*adapter.OrderBook, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) PlaceOrder(_ context.Context, _ adapter.Order) (*adapter.Order, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) CancelOrder(_ context.Context, _ string) error { return nil }
+func (m *mockCandleAdapter) GetOpenOrders(_ context.Context) ([]adapter.Order, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) GetBalances(_ context.Context) ([]adapter.Balance, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) GetPositions(_ context.Context) ([]adapter.Position, error) {
+	return nil, nil
+}
+func (m *mockCandleAdapter) Connect(_ context.Context) error { return nil }
+func (m *mockCandleAdapter) Disconnect() error               { return nil }
+func (m *mockCandleAdapter) IsConnected() bool               { return false }
 
 func TestDataLoader_FetchAndCache(t *testing.T) {
 	db := setupTestDB(t)
@@ -92,7 +106,7 @@ func TestDataLoader_FetchAndCache(t *testing.T) {
 	}
 
 	// Verify cached: create new DataLoader with nil adapter
-	dl2 := NewDataLoader(db, nil)
+	dl2 := NewDataLoader(db, nil).WithSource("mock")
 	result2, err := dl2.LoadCandles(ctx, "BTC/USDT", "1m", from, to)
 	if err != nil {
 		t.Fatalf("LoadCandles from cache failed: %v", err)
@@ -131,5 +145,15 @@ func TestTimeframeToDuration(t *testing.T) {
 				t.Errorf("timeframeToDuration(%q) = %v, want %v", tt.tf, got, tt.want)
 			}
 		})
+	}
+}
+
+// Regression for G0-30: a loader without a database (used by the API) must
+// not panic; it simply has no cache.
+func TestDataLoaderWithoutDatabase(t *testing.T) {
+	l := NewDataLoader(nil, nil)
+	c, err := l.LoadCandles(context.Background(), "X", "1h", time.Now().Add(-3*time.Hour), time.Now())
+	if !errors.Is(err, ErrIncomplete) || len(c) != 0 {
+		t.Fatalf("no source must report incomplete data, got %v %v", c, err)
 	}
 }

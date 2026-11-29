@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { fetchPositions, type PositionData } from '../api/client'
+import { fetchPortfolio, type PositionData } from '../api/client'
 
 interface Position {
   symbol: string
@@ -14,14 +14,6 @@ interface Position {
   lev: string
 }
 
-const FALLBACK: Position[] = [
-  { symbol: 'BTC/USDT', exchange: 'Binance', type: 'Crypto', side: 'Long', size: '0.05 BTC', entry: 68500, mark: 70200, pnl: 85, pnlPct: 2.48, lev: '10x' },
-  { symbol: 'EUR/USD', exchange: 'MT5', type: 'Forex', side: 'Short', size: '0.5 lot', entry: 1.0892, mark: 1.0847, pnl: 225, pnlPct: 0.41, lev: '100x' },
-  { symbol: 'ETH/USDT', exchange: 'Bybit', type: 'Crypto', side: 'Long', size: '1.2 ETH', entry: 3450, mark: 3380, pnl: -84, pnlPct: -2.03, lev: '5x' },
-  { symbol: 'AAPL', exchange: 'IBKR', type: 'Stock', side: 'Long', size: '25 shares', entry: 195.4, mark: 198.52, pnl: 78, pnlPct: 1.60, lev: '1x' },
-  { symbol: 'SOL/USDT', exchange: 'Hyperliquid', type: 'Crypto', side: 'Short', size: '15 SOL', entry: 178.5, mark: 172.3, pnl: 93, pnlPct: 3.47, lev: '3x' },
-  { symbol: 'XAU/USD', exchange: 'MT5', type: 'Forex', side: 'Long', size: '0.1 lot', entry: 2310, mark: 2345, pnl: 350, pnlPct: 1.52, lev: '50x' },
-]
 
 function apiToPosition(p: PositionData): Position {
   const pnlPct = p.entry_price > 0 ? ((p.current_price - p.entry_price) / p.entry_price * 100) : 0
@@ -29,7 +21,8 @@ function apiToPosition(p: PositionData): Position {
     symbol: p.symbol,
     exchange: p.exchange,
     type: 'Crypto',
-    side: p.side === 'long' ? 'Long' : 'Short',
+    // The server reports BUY/SELL (virtual venues hold longs only).
+    side: ['buy', 'long'].includes(p.side.toLowerCase()) ? 'Long' : 'Short',
     size: `${p.size}`,
     entry: p.entry_price,
     mark: p.current_price,
@@ -40,16 +33,16 @@ function apiToPosition(p: PositionData): Position {
 }
 
 export default function PositionsTable() {
-  const [positions, setPositions] = useState<Position[]>(FALLBACK)
+  const [positions, setPositions] = useState<Position[]>([])
 
   useEffect(() => {
     let cancelled = false
-    fetchPositions()
-      .then(data => {
-        if (cancelled || !data.length) return
-        setPositions(data.map(apiToPosition))
+    fetchPortfolio()
+      .then(p => {
+        if (cancelled) return
+        setPositions(p.positions.map(apiToPosition))
       })
-      .catch(() => {})
+      .catch(() => { /* keep the empty state; no sample data */ })
     return () => { cancelled = true }
   }, [])
 
@@ -63,7 +56,7 @@ export default function PositionsTable() {
           <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-3)', background: 'var(--bg-2)', padding: '1px 6px', borderRadius: 4 }}>{positions.length}</span>
         </div>
         <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: total >= 0 ? '#10b981' : '#ef4444' }}>
-          {total >= 0 ? '+' : ''}${total}
+          {total >= 0 ? '+' : '-'}${Math.abs(total).toFixed(2)}
         </span>
       </div>
 
@@ -81,6 +74,13 @@ export default function PositionsTable() {
           </tr>
         </thead>
         <tbody>
+          {positions.length === 0 && (
+            <tr>
+              <td colSpan={7} style={{ padding: '24px 20px', textAlign: 'center', fontSize: 11, color: 'var(--text-3)' }}>
+                No open fictional positions.
+              </td>
+            </tr>
+          )}
           {positions.map((p) => {
             const isUp = p.pnl >= 0
             return (
@@ -109,14 +109,14 @@ export default function PositionsTable() {
                 <td className="mono" style={{ padding: '10px 12px', textAlign: 'right', fontSize: 11, color: 'var(--text-2)' }}>{p.size}</td>
                 <td className="mono" style={{ padding: '10px 12px', textAlign: 'center', fontSize: 10, color: 'var(--text-3)' }}>{p.lev}</td>
                 <td className="mono" style={{ padding: '10px 12px', textAlign: 'right', fontSize: 11, color: 'var(--text-3)' }}>
-                  {p.entry >= 1000 ? `$${p.entry.toLocaleString()}` : p.entry < 10 ? p.entry.toFixed(4) : `$${p.entry}`}
+                  {p.entry >= 1000 ? `$${p.entry.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : p.entry < 10 ? p.entry.toFixed(4) : `$${p.entry.toFixed(2)}`}
                 </td>
                 <td className="mono" style={{ padding: '10px 12px', textAlign: 'right', fontSize: 11, color: 'var(--text-1)', fontWeight: 500 }}>
-                  {p.mark >= 1000 ? `$${p.mark.toLocaleString()}` : p.mark < 10 ? p.mark.toFixed(4) : `$${p.mark}`}
+                  {p.mark >= 1000 ? `$${p.mark.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : p.mark < 10 ? p.mark.toFixed(4) : `$${p.mark.toFixed(2)}`}
                 </td>
                 <td style={{ padding: '10px 20px', textAlign: 'right' }}>
                   <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: isUp ? '#10b981' : '#ef4444' }}>
-                    {isUp ? '+' : ''}${Math.abs(p.pnl)}
+                    {isUp ? '+' : '-'}${Math.abs(p.pnl).toFixed(2)}
                   </div>
                   <div className="mono" style={{ fontSize: 9, color: isUp ? 'rgba(16,185,129,0.6)' : 'rgba(239,68,68,0.6)' }}>
                     {isUp ? '+' : ''}{p.pnlPct}%

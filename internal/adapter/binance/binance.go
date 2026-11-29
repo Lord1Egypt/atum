@@ -29,6 +29,18 @@ const (
 type PriceCallback func(price adapter.Price)
 
 // Adapter implements the TradingAdapter interface for Binance.
+// restClient bounds every REST call; redirects are not followed so signed
+// requests are never replayed against another host.
+var restClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// maxRESTBody caps a REST response body.
+const maxRESTBody = 16 << 20
+
 type Adapter struct {
 	apiKey    string
 	apiSecret string
@@ -124,19 +136,34 @@ func (a *Adapter) GetPrice(ctx context.Context, symbol string) (*adapter.Price, 
 }
 
 func (a *Adapter) GetCandles(ctx context.Context, symbol, timeframe string, limit int) ([]adapter.Candle, error) {
-	sym := toBinanceSymbol(symbol)
-
-	params := url.Values{
-		"symbol":   {sym},
+	return a.klines(ctx, url.Values{
+		"symbol":   {toBinanceSymbol(symbol)},
 		"interval": {timeframe},
 		"limit":    {strconv.Itoa(limit)},
-	}
+	})
+}
 
+// GetCandlesRange returns up to limit klines with open time in [start, end],
+// oldest first (Binance startTime/endTime).
+func (a *Adapter) GetCandlesRange(ctx context.Context, symbol, timeframe string, start, end time.Time, limit int) ([]adapter.Candle, error) {
+	return a.klines(ctx, url.Values{
+		"symbol":    {toBinanceSymbol(symbol)},
+		"interval":  {timeframe},
+		"startTime": {strconv.FormatInt(start.UnixMilli(), 10)},
+		"endTime":   {strconv.FormatInt(end.UnixMilli(), 10)},
+		"limit":     {strconv.Itoa(limit)},
+	})
+}
+
+func (a *Adapter) klines(ctx context.Context, params url.Values) ([]adapter.Candle, error) {
 	resp, err := a.publicGet(ctx, "/api/v3/klines", params)
 	if err != nil {
 		return nil, fmt.Errorf("get candles: %w", err)
 	}
+	return parseKlines(resp)
+}
 
+func parseKlines(resp []byte) ([]adapter.Candle, error) {
 	var raw [][]json.RawMessage
 	if err := json.Unmarshal(resp, &raw); err != nil {
 		return nil, fmt.Errorf("parse klines: %w", err)
@@ -147,20 +174,24 @@ func (a *Adapter) GetCandles(ctx context.Context, symbol, timeframe string, limi
 		if len(k) < 6 {
 			continue
 		}
+		// A field that fails to parse is an error, never a zero price.
 		var tsMs float64
-		var openS, highS, lowS, closeS, volS string
-		json.Unmarshal(k[0], &tsMs)
-		json.Unmarshal(k[1], &openS)
-		json.Unmarshal(k[2], &highS)
-		json.Unmarshal(k[3], &lowS)
-		json.Unmarshal(k[4], &closeS)
-		json.Unmarshal(k[5], &volS)
-
-		o, _ := strconv.ParseFloat(openS, 64)
-		h, _ := strconv.ParseFloat(highS, 64)
-		l, _ := strconv.ParseFloat(lowS, 64)
-		c, _ := strconv.ParseFloat(closeS, 64)
-		v, _ := strconv.ParseFloat(volS, 64)
+		if err := json.Unmarshal(k[0], &tsMs); err != nil {
+			return nil, fmt.Errorf("parse kline time: %w", err)
+		}
+		var vals [5]float64
+		for j := range vals {
+			var s string
+			if err := json.Unmarshal(k[j+1], &s); err != nil {
+				return nil, fmt.Errorf("parse kline field %d: %w", j+1, err)
+			}
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return nil, fmt.Errorf("parse kline field %d: %w", j+1, err)
+			}
+			vals[j] = f
+		}
+		o, h, l, c, v := vals[0], vals[1], vals[2], vals[3], vals[4]
 
 		candles = append(candles, adapter.Candle{
 			Open:      o,
@@ -556,13 +587,13 @@ func (a *Adapter) publicGet(ctx context.Context, path string, params url.Values)
 		return nil, err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}
@@ -598,13 +629,13 @@ func (a *Adapter) signedRequest(ctx context.Context, method, path string, params
 	}
 	req.Header.Set("X-MBX-APIKEY", a.apiKey)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := restClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRESTBody))
 	if err != nil {
 		return nil, err
 	}

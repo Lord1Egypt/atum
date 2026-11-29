@@ -1,6 +1,7 @@
 package mql5
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
@@ -99,7 +100,7 @@ func TestMQL5AdapterBridge(t *testing.T) {
 
 func TestMQL5AdapterGetPriceNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetPrice(nil, "EURUSD")
+	_, err := a.GetPrice(context.Background(), "EURUSD")
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -107,7 +108,7 @@ func TestMQL5AdapterGetPriceNotConnected(t *testing.T) {
 
 func TestMQL5AdapterGetCandlesNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetCandles(nil, "EURUSD", "1h", 100)
+	_, err := a.GetCandles(context.Background(), "EURUSD", "1h", 100)
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -115,7 +116,7 @@ func TestMQL5AdapterGetCandlesNotConnected(t *testing.T) {
 
 func TestMQL5AdapterGetBalancesNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetBalances(nil)
+	_, err := a.GetBalances(context.Background())
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -123,7 +124,7 @@ func TestMQL5AdapterGetBalancesNotConnected(t *testing.T) {
 
 func TestMQL5AdapterGetPositionsNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetPositions(nil)
+	_, err := a.GetPositions(context.Background())
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -131,7 +132,7 @@ func TestMQL5AdapterGetPositionsNotConnected(t *testing.T) {
 
 func TestMQL5AdapterPlaceOrderNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.PlaceOrder(nil, adapter.Order{Symbol: "EURUSD", Side: adapter.SideBuy, Size: 0.1})
+	_, err := a.PlaceOrder(context.Background(), adapter.Order{Symbol: "EURUSD", Side: adapter.SideBuy, Size: 0.1})
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -139,7 +140,7 @@ func TestMQL5AdapterPlaceOrderNotConnected(t *testing.T) {
 
 func TestMQL5AdapterCancelOrderNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	err := a.CancelOrder(nil, "12345")
+	err := a.CancelOrder(context.Background(), "12345")
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -147,7 +148,7 @@ func TestMQL5AdapterCancelOrderNotConnected(t *testing.T) {
 
 func TestMQL5AdapterGetOpenOrdersNotConnected(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetOpenOrders(nil)
+	_, err := a.GetOpenOrders(context.Background())
 	if err != ErrNotConnected {
 		t.Fatalf("expected ErrNotConnected, got %v", err)
 	}
@@ -155,7 +156,7 @@ func TestMQL5AdapterGetOpenOrdersNotConnected(t *testing.T) {
 
 func TestMQL5AdapterOrderBookNotSupported(t *testing.T) {
 	a := NewMQL5Adapter("")
-	_, err := a.GetOrderBook(nil, "EURUSD", 10)
+	_, err := a.GetOrderBook(context.Background(), "EURUSD", 10)
 	if err == nil {
 		t.Fatal("expected error for unsupported order book")
 	}

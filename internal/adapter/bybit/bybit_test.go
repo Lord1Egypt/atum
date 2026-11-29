@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Lord1Egypt/atum/internal/adapter"
@@ -146,7 +147,7 @@ func TestConnectDisconnect(t *testing.T) {
 		t.Fatal("expected not connected initially")
 	}
 
-	if err := a.Connect(nil); err != nil {
+	if err := a.Connect(context.Background()); err != nil {
 		t.Fatalf("connect error: %v", err)
 	}
 	if !a.IsConnected() {

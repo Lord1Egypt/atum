@@ -358,27 +358,17 @@ func (h *GraphQLHandler) RegisterAtumSchema() {
 		return map[string]interface{}{"status": "ok"}, nil
 	})
 
-	h.RegisterQuery("portfolio", func(_ map[string]interface{}) (interface{}, error) {
-		return map[string]interface{}{
-			"balance": 10000.0, "unrealizedPnl": 0.0, "todayPnl": 0.0,
-		}, nil
+	for _, name := range []string{"portfolio", "positions", "price"} {
+		name := name
+		h.RegisterQuery(name, func(_ map[string]interface{}) (interface{}, error) {
+			return nil, fmt.Errorf("unsupported: %s is not connected to ATUM virtual state in this build", name)
+		})
+	}
+
+	h.RegisterMutation("placeOrder", func(_ map[string]interface{}) (interface{}, error) {
+		return nil, fmt.Errorf("unsupported: orders are accepted only through the ATUM execution gateway")
 	})
 
-	h.RegisterQuery("positions", func(_ map[string]interface{}) (interface{}, error) {
-		return []interface{}{}, nil
-	})
-
-	h.RegisterQuery("price", func(args map[string]interface{}) (interface{}, error) {
-		symbol, _ := args["symbol"].(string)
-		if symbol == "" {
-			return nil, fmt.Errorf("symbol required")
-		}
-		return map[string]interface{}{"symbol": symbol, "price": 0.0, "source": "paper"}, nil
-	})
-
-	h.RegisterMutation("placeOrder", func(args map[string]interface{}) (interface{}, error) {
-		return map[string]interface{}{"orderId": "mock-001", "status": "pending"}, nil
-	})
 }
 
 // ListQueries returns registered query field names (sorted).

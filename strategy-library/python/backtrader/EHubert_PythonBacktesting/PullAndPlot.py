@@ -39,7 +39,7 @@ if __name__ == "__main__":
     # lines = open("keys.txt").read().splitlines()
     # keys = random.choice(lines)
 
-    time = TimeSeries(key="SUMO25VBT2SJ5HQA", output_format="pandas")
+    time = TimeSeries(key="REDACTED_BY_ATUM_AUDIT", output_format="pandas")
     data = time.get_intraday(symbol=ticker, interval="1min", outputsize="full")
 
     # print(ticker)

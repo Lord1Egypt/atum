@@ -84,6 +84,21 @@ func migrate(db *sql.DB) error {
 			volume REAL NOT NULL,
 			PRIMARY KEY (symbol, timeframe, timestamp)
 		)`,
+		// candle_cache_v2 keys bars by source venue so datasets from
+		// different venues never mix; timestamp is the bar's open time (Unix
+		// seconds) and only closed bars are stored.
+		`CREATE TABLE IF NOT EXISTS candle_cache_v2 (
+			source TEXT NOT NULL,
+			symbol TEXT NOT NULL,
+			timeframe TEXT NOT NULL,
+			timestamp INTEGER NOT NULL,
+			open REAL NOT NULL,
+			high REAL NOT NULL,
+			low REAL NOT NULL,
+			close REAL NOT NULL,
+			volume REAL NOT NULL,
+			PRIMARY KEY (source, symbol, timeframe, timestamp)
+		)`,
 		`CREATE TABLE IF NOT EXISTS alerts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			type TEXT NOT NULL,
