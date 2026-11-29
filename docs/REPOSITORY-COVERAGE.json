@@ -1,29 +1,29 @@
 {
  "schema": "atum-repository-coverage/1",
  "base": "e7d9a910f4ca9bd7b30aebcffe80de566ac2e130",
- "head_reviewed": "d247674a57dde7ed71f0d68c85957c985aa9a215",
+ "head_reviewed": "f797431dd217522c9d219a7633546b4884c3951d",
  "note": "Classification is per tracked file at head_reviewed. No file is claimed as 100% reviewed unless listed manually-reviewed-full. Automated analysis means the named tool ran over the file and its findings were triaged (see docs/SECURITY-AUDIT.md).",
  "counts": {
-  "documentation-or-data": 52,
-  "manually-reviewed-full": 35,
-  "automatically-analyzed": 206,
+  "documentation-or-data": 51,
+  "manually-reviewed-full": 40,
+  "automatically-analyzed": 200,
   "requirements-read": 8,
   "generated-or-lockfile": 4,
-  "manually-reviewed-changed-regions": 48,
-  "imported-third-party": 4413
+  "manually-reviewed-changed-regions": 63,
+  "imported-third-party": 4414
  },
- "tracked_files": 4766,
+ "tracked_files": 4780,
  "requires_investigation": [
   {
-   "scope": "strategy-library (244 files)",
-   "reason": "file content differs from the sha256 recorded in _manifest.json at equal size; provenance cannot be verified offline"
+   "scope": "strategy-library quarantine (4 files)",
+   "reason": "see strategy-library/INTEGRITY.json; all other 4,403 manifest files are byte-identical to upstream"
   },
   {
    "scope": "strategy-library python and MQL files",
    "reason": "third-party code with subprocess/eval/pickle/network or order calls; never executed by ATUM; needs a sandbox before any use"
   },
   {
-   "scope": "internal/agent/agent.go, internal/agent/tools.go, cmd/atum/main.go",
+   "scope": "internal/agent/agent.go, cmd/atum/main.go",
    "reason": "large files reviewed in changed regions only"
   },
   {
@@ -294,7 +294,7 @@
   },
   {
    "path": "cmd/atum/evaluate.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -303,7 +303,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "cmd/atum/main.go",
@@ -474,6 +474,14 @@
    "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
+   "path": "docs/FINAL-REMEDIATION-REPORT.md",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
    "path": "docs/FULL-REPOSITORY-AUDIT.md",
    "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
@@ -482,12 +490,20 @@
    "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
-   "path": "docs/MCP-INTEGRATION.md",
-   "classification": "documentation-or-data",
+   "path": "docs/HISTORICAL-RESEARCH-VALIDATION.md",
+   "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
    ],
-   "note": "read where relevant to findings; not audited line by line"
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
+   "path": "docs/MCP-INTEGRATION.md",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "docs/PERFORMANCE-REPORT.md",
@@ -522,7 +538,23 @@
    "note": "read where relevant to findings; not audited line by line"
   },
   {
+   "path": "docs/REPOSITORY-COVERAGE.json",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
    "path": "docs/REQUIREMENTS-TRACEABILITY.md",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
+   "path": "docs/RESEARCH-CAPABILITY-MATRIX.md",
    "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
@@ -536,6 +568,14 @@
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
    ],
    "note": "read where relevant to findings; not audited line by line"
+  },
+  {
+   "path": "docs/RESEARCH-READINESS-ROADMAP.md",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "docs/SECURITY-AUDIT.md",
@@ -1008,6 +1048,19 @@
    "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
+   "path": "internal/agent/capability_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
    "path": "internal/agent/context.go",
    "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
@@ -1074,7 +1127,7 @@
   },
   {
    "path": "internal/agent/provider_test.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -1083,7 +1136,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (executed)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "internal/agent/responses.go",
@@ -1095,6 +1148,19 @@
     "gosec v2.30.0",
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
+   "path": "internal/agent/riskcheck_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
    ],
    "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
@@ -1126,7 +1192,7 @@
   },
   {
    "path": "internal/agent/tools.go",
-   "classification": "manually-reviewed-changed-regions",
+   "classification": "manually-reviewed-full",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -1135,11 +1201,11 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
    ],
-   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+   "note": "read in full during this audit"
   },
   {
    "path": "internal/agent/tools_test.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -1148,7 +1214,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (executed)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "internal/alert/briefing.go",
@@ -1502,8 +1568,21 @@
    "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
+   "path": "internal/api/mcpgate_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
    "path": "internal/api/research.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-changed-regions",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -1512,7 +1591,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "internal/api/research_test.go",
@@ -1672,7 +1751,7 @@
   },
   {
    "path": "internal/backtest/engine.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-full",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -1681,7 +1760,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "read in full during this audit"
   },
   {
    "path": "internal/backtest/engine_test.go",
@@ -1786,6 +1865,19 @@
     "go test -race (package compiled and tested)"
    ],
    "note": "read in full during this audit"
+  },
+  {
+   "path": "internal/budget/budget_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "internal/budget/daily.go",
@@ -2568,7 +2660,7 @@
   },
   {
    "path": "internal/research/evaluate.go",
-   "classification": "automatically-analyzed",
+   "classification": "manually-reviewed-full",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
     "go vet",
@@ -2577,7 +2669,7 @@
     "govulncheck v1.10.0 (call graph)",
     "go test -race (package compiled and tested)"
    ],
-   "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+   "note": "read in full during this audit"
   },
   {
    "path": "internal/research/evaluate_test.go",
@@ -2591,6 +2683,45 @@
     "go test -race (executed)"
    ],
    "note": "covered by the tools listed; not manually reviewed line by line in this audit"
+  },
+  {
+   "path": "internal/research/library_guard_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
+  },
+  {
+   "path": "internal/research/science.go",
+   "classification": "manually-reviewed-full",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (package compiled and tested)"
+   ],
+   "note": "read in full during this audit"
+  },
+  {
+   "path": "internal/research/science_test.go",
+   "classification": "manually-reviewed-changed-regions",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "go vet",
+    "staticcheck v0.8.2",
+    "gosec v2.30.0",
+    "govulncheck v1.10.0 (call graph)",
+    "go test -race (executed)"
+   ],
+   "note": "changed in this remediation; changed regions and their callers reviewed, not every line of the file"
   },
   {
    "path": "internal/risk/circuit.go",
@@ -3592,6 +3723,14 @@
    "note": "read in full during this audit"
   },
   {
+   "path": "scripts/soak-offline.sh",
+   "classification": "manually-reviewed-full",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)"
+   ],
+   "note": "read in full during this audit"
+  },
+  {
    "path": "scripts/ui_check.py",
    "classification": "manually-reviewed-full",
    "automated_analysis": [
@@ -3693,6 +3832,16 @@
   },
   {
    "path": "strategy-library/BACKTEST_RESULTS.md",
+   "classification": "imported-third-party",
+   "automated_analysis": [
+    "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",
+    "inventory (manifest, license, sha256 integrity, duplicate detection)",
+    "static pattern scan (lookahead, subprocess/eval/pickle/network, MQL order/WebRequest)"
+   ],
+   "note": "collected only; not executed, not validated, not supported by the ATUM runtime"
+  },
+  {
+   "path": "strategy-library/INTEGRITY.json",
    "classification": "imported-third-party",
    "automated_analysis": [
     "gitleaks v8.28.0 (secret scan, working tree and 60-commit history)",

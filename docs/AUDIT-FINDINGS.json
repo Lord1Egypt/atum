@@ -1,7 +1,7 @@
 {
  "schema": "atum-audit-findings/1",
  "base": "e7d9a910f4ca9bd7b30aebcffe80de566ac2e130",
- "head": "b500600b565cdbf7ae592a21a99e7df605cf1b33",
+ "head": "f797431dd217522c9d219a7633546b4884c3951d",
  "severity_scale": {
   "P0": "real-money or credential exposure, or corrupted accounting in normal use",
   "P1": "breaks a safety, accounting, authorization or research-validity guarantee",
