@@ -2,6 +2,8 @@
 
 **Date:** 2026-11-28 · **Developer and reviewer:** Claude Code (self-assessment; independent re-review required) · **Branch:** `claude/pr4-remediation`, based on `e7d9a910`.
 
+> **Update (second review round).** The reviewer's R01–R07 corrections are in [FINAL-REMEDIATION-REPORT.md](FINAL-REMEDIATION-REPORT.md), with a [capability matrix](RESEARCH-CAPABILITY-MATRIX.md), [historical research validation](HISTORICAL-RESEARCH-VALIDATION.md) and a [roadmap](RESEARCH-READINESS-ROADMAP.md). Go 1.26.11 is owner-approved. Correction: GitHub run 46196680350 had 5 Actions jobs plus the external GitGuardian check, not six CI jobs.
+
 This is the readable summary RD-002 §19.2 asks for. Details:
 - [FULL-REPOSITORY-AUDIT.md](FULL-REPOSITORY-AUDIT.md): the audit report.
 - [AUDIT-FINDINGS.json](AUDIT-FINDINGS.json): every finding, with tests and commits.
@@ -73,7 +75,7 @@ The earlier version of this document said "17 stacked pull requests, none merged
 
 ## 5. Decisions that need you
 
-1. **Go toolchain.** I moved the project from Go 1.25 (now out of upstream support) to Go 1.26.11, because the fixed versions of `x/crypto` and `x/net` require it. govulncheck is now clean. If you prefer to stay on 1.25, the module upgrades must be reverted too, and the module-level advisories come back.
+1. ~~Go toolchain.~~ Approved: Go 1.26.11.
 2. **Third-party secrets in history.** Two imported strategy files contained an Alpha Vantage key and four webhook signal tokens. I redacted them in the tree, but they remain in git history. Purging them needs a history rewrite, which is your call, before any public release.
 3. **Credentials for the first live tests.** These remain:
    - cTrader read-only access.

@@ -21,9 +21,20 @@ Everything here was measured on one development laptop with the offline Compose 
 | Statement coverage | 59.9 % overall (risk 92.6 %, execution 84.3 %, experiment 81.3 %, ledger 72.1 %, agent 57.2 %, cmd/atum 7.3 %, exchange adapters 9 to 23 %) | `go test -coverprofile` |
 | ARM64 under emulation | server starts, health 200, unauthenticated request 401, authenticated 200 | `docker run --platform linux/arm64` (QEMU user-mode emulation) |
 
+## 1a. 45-minute soak (second remediation round)
+
+`scripts/soak-offline.sh`, 2,700 s, 2 concurrent mock experiments (5 s interval), a container restart at 22.5 minutes, 89 samples:
+
+| Metric | Before restart (44 samples) | After restart (45 samples) |
+|---|---|---|
+| RSS first, last and max (KiB) | 15,000 / 19,776 / 19,804 | 14,588 / 19,460 / 19,760 |
+| RSS every 5th sample (KiB) | 15000, 18648, 19052, 19304, 19576, 19780, 19508, 19804, 19588 | 14588, 18436, 18632, 18996, 19068, 19088, 19456, 19412, 19760 |
+
+CPU mean 0.25 %, max 6.1 %; 950 cycles; ledger reconciled at every sample. Memory warms up to about 19 MiB within minutes and then rises by a few hundred KiB over the following 15 minutes. Whether this is a slow leak or garbage-collector settling cannot be decided from 22-minute phases; a multi-hour soak is needed.
+
 ## 2. What was not measured
 
-- **Peak memory and long-running growth.** No soak test longer than a few minutes was run. A multi-hour run with ten experiments and periodic restarts is still needed (RD-002 G7).
+- **Peak memory over hours.** The longest run is 45 minutes (above). A multi-hour run with periodic restarts is still needed (RD-002 G7).
 - **Real model latency and token use.** The mock agent makes no inference; experiments recorded 0 tokens, as expected.
 - **Ten parallel sessions.** `experiments.max_running` defaults to 2; ten sessions were not demonstrated.
 - **Physical ARM64 hardware.** The ARM64 results come from cross-compilation and QEMU emulation, which prove the build and basic startup, not device compatibility or performance.

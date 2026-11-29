@@ -150,3 +150,53 @@ The other new tests (budgets, missing usage, lifecycle, persistence failures, da
 | Soak test (hours, ten experiments, outages) | Not run; RD-002 G7 |
 | Property or fuzz tests for the ledger | Not added in this remediation |
 | GitHub-hosted CI on the new workflow | Runs when the branch is pushed to `research-alpha` (PR #4) |
+
+## Second remediation round (R01–R07): 2026-11-28, branch `claude/pr4-remediation`, go1.26.11, Docker 29.9.3, bun 1.3.14
+
+Reviewed head `d3a1d69`. Same data labels as the previous section; no live market data, real exchange or real model was used.
+
+### CI reconciliation (correction)
+
+GitHub run 46196680350 at `d3a1d69` had **5 GitHub Actions jobs** (go, go-security, arm64-build, bun, docker), all successful. The sixth check shown on the PR was **GitGuardian Security Checks**, an external app outside the workflow. The earlier description "six successful GitHub CI jobs" was wrong; the correct statement is 5 jobs plus 1 external check. Gitea run 25 for the same branch was **cancelled** by a newer push (concurrency group), and run 26 then ran on the docs commit.
+
+### Regressions demonstrated against the reviewed head
+
+| Finding | Test | On `d3a1d69` | Now |
+|---|---|---|---|
+| R02 | `internal/agent/riskcheck_test.go:TestRiskCheckMatchesExecution` | FAIL: `risk_check` returned `"allowed":true` for an order execution rejected (9 % daily loss) | PASS |
+| N18 | `internal/research/science_test.go:TestLookAheadDetectedAndBlocked` | FAIL with the old `candles[:i+1]`: the cheating strategy traded on a future bar | PASS |
+| N17 | `TestAnnualization` | FAIL during development: t ≈ 4×10¹³ from floating-point noise | PASS |
+
+### Commands
+
+| Revision | Command | Exit | Result |
+|---|---|---|---|
+| 90b8acf | `go mod verify`; `go vet ./...` | 0 | all modules verified; clean |
+| 90b8acf | `go test -race -count=1 ./...` | 0 | 670 tests and subtests pass, 1 skip (MCP fixture helper process), 34 packages |
+| 5a20b43 | `go test -count=1 -coverprofile ./...` | 0 | 61.0 % statements (was 59.9 %) |
+| b500600 | `go test -race -count=5` (experiment, execution, ledger, budget, mcp) | 0 | stable |
+| b500600 | `go test -race -count=10 -run 'Rapid\|Overlap\|Concurrent\|StaleRun\|NoDoubleCharge\|AuthorizeRun'` | 0 | stable |
+| 5a20b43 | cli `bun test`; plugins/runtime `bun test`; web `bun run build`; `bun audit` in all three | 0 | 47/47, 158/158, build OK, 0 vulnerabilities |
+| 5a20b43 | `scripts/smoke-offline.sh` | 0 | PASS |
+| 5a20b43 | `scripts/ui_check.py` (headless Chromium) against the Compose stack | 0 | PASS, no page errors |
+| 856cfde (image) | `SOAK_SECONDS=2700 scripts/soak-offline.sh` (45 minutes, 4 experiments requested, 2 started and 2 refused at `max_running`) | 0 | 89 samples; ledger reconciled at every sample; restart at 22.5 minutes: both running experiments paused ("resume explicitly"), no outstanding reservations, resumed with new generations; 950 cycles; backup restored into a fresh stack with identical accounts; no panic, data race or persistence failure in the log. RSS 14.6 to 19.8 MiB (warm-up to about 19 MiB, then a slow creep of a few hundred KiB over 15 minutes, unresolved in this duration); CPU mean 0.25 %, max 6.1 % |
+| b500600 | `docker build` (amd64) | 0 | 26.6 MB, user 65532 |
+| b500600 | `docker buildx build --platform linux/arm64` then `docker run --platform linux/arm64` (QEMU emulation) | 0 | health 200; no token 401; token 200; accounts 200; `atum version` Atum 0.1.0. **Not physical hardware** |
+| 856cfde | govulncheck v1.10.0; staticcheck v0.8.2 | 0 | no vulnerabilities; clean |
+| 856cfde | gosec v2.30.0 | 1 (findings) | 130; the new G104 was fixed in b500600 |
+| b500600 | gitleaks v8.28.0 `dir` | 0 | no leaks found |
+| b500600 | gitleaks v8.28.0 `git` | 1 (findings) | 6 historical findings: 5 third-party (R07, open) and 1 dummy test token |
+| b500600 | Trivy 0.67.2 `fs` (vuln, misconfig) and `image atum:validate` | 0 | 0 findings |
+| b500600 | hadolint v2.14.0; `docker compose config -q` | 0 | clean |
+| b500600 | Trivy CycloneDX SBOM of `atum:validate` | 0 | 25 components; file sha256 `cdfa8380e9f41ba7ada7d10fbe41e89ff3f6d5671b1b03774f995c2f37f14dd2` |
+| 1fd7600 | upstream byte comparison of all 4,405 strategy-library manifest entries (raw.githubusercontent.com at recorded commits) | 0 | 4,403 identical, 2 differ (this audit's redactions), 0 unreachable |
+| 83f57e9 | `atum evaluate --csv` on a seeded synthetic random walk (2,000 hourly bars; synthetic, not market data) | 0 | report produced; no strategy selected (correct for noise); walk-forward and manifest present |
+
+### Not run
+
+| Check | Reason |
+|---|---|
+| Real model, live market data, cTrader, real MCP servers | No credentials or authorization |
+| Physical ARM64 (ThothOS) | No device access; QEMU emulation only |
+| Soak longer than 45 minutes | Not run; the memory creep needs a multi-hour run to resolve |
+| Ledger property or fuzz tests | Not added |
