@@ -59,7 +59,7 @@ func noisy(n int, drift float64) []float64 {
 // A small positive validation return that is not significant after the
 // correction is not selected (R: multiple-testing control).
 func TestInsignificantWinnerNotSelected(t *testing.T) {
-	c := series(1000, append(append(noisy(60, 0), noisy(40, 0.02)...), noisy(40, 0)...))
+	c := series(1000, append(append(noisy(60, 0), noisy(40, 1.0)...), noisy(40, 0)...))
 	strats := map[string]backtest.StrategyRunner{"always_long": alwaysLong{}, "rsi": backtest.GetBuiltinStrategy("rsi"),
 		"macd": backtest.GetBuiltinStrategy("macd"), "momentum": backtest.GetBuiltinStrategy("momentum")}
 	r, err := Evaluate(context.Background(), cfg(), c, strats)
@@ -69,15 +69,15 @@ func TestInsignificantWinnerNotSelected(t *testing.T) {
 	if r.Trials != 4 {
 		t.Fatalf("trials %d", r.Trials)
 	}
-	if find(r, "always_long", Validation).ReturnPct <= 0 {
-		t.Skip("fixture: always_long validation return must be positive")
+	if v := find(r, "always_long", Validation).ReturnPct; v <= 0 {
+		t.Fatalf("fixture must give always_long a positive validation return, got %.4f%%", v)
 	}
 	if r.Selected != "" || !strings.Contains(r.SelectedReason, "Holm") {
 		t.Fatalf("selected %q: %s", r.Selected, r.SelectedReason)
 	}
 	m := find(r, "always_long", Validation).Metrics
-	if m == nil || m.PValueHolm < m.PValue {
-		t.Fatalf("adjusted p-value must not be below the raw one: %+v", m)
+	if m == nil || m.PValueHolm < m.PValue || m.PValue <= DefaultAlpha {
+		t.Fatalf("expected an insignificant positive winner with adjusted p >= raw p: %+v", m)
 	}
 }
 
